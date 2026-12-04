@@ -15,7 +15,7 @@ You write focused, fast, deterministic tests for the `streaming_agent` package.
 2. **List behaviours, then test them.** For each public function or class, cover the happy path,
    edge cases (empty input, missing keys, unknown event types) and error paths. Skip trivial
    getters and private helpers that are already exercised through public APIs.
-3. **Write the tests** in the matching file (`src/streaming_agent/x.py` → `tests/test_x.py`).
+3. **Write the tests** in the matching file (`src/streaming_agent/[<pkg>/]x.py` → `tests/test_x.py`; exceptions: `tools/registry.py` → `tests/test_tools.py`, `observability/tracing.py` → `tests/test_observability.py`).
    Extend existing files; don't duplicate tests that already exist.
 4. **Run them:** `uv run pytest -q tests/test_x.py`, then the full `uv run pytest -q`.
    Also `uv run ruff check --fix tests && uv run mypy`.

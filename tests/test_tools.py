@@ -4,8 +4,9 @@ from typing import Any
 import pytest
 
 from graph_fakes import SCHEMA, FakeGraph, fake_client
-from streaming_agent import news, tools
 from streaming_agent.config import AgentConfig
+from streaming_agent.integrations import news
+from streaming_agent.tools import registry as tools
 
 
 async def test_add() -> None:

@@ -8,6 +8,7 @@ import pytest
 from claude_agent_sdk import CLIConnectionError
 
 from streaming_agent.config import AgentConfig
+from streaming_agent.core.sessions import SessionManager
 from streaming_agent.events import (
     AgentEvent,
     LlmError,
@@ -15,8 +16,7 @@ from streaming_agent.events import (
     ToolCallFinished,
     TurnFinished,
 )
-from streaming_agent.server import ChatResponse, create_app
-from streaming_agent.sessions import SessionManager
+from streaming_agent.interfaces.server import ChatResponse, create_app
 
 Script = Callable[[str], AsyncIterator[AgentEvent]]
 

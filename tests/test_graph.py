@@ -6,8 +6,8 @@ from neo4j import READ_ACCESS
 from neo4j.exceptions import AuthError, CypherSyntaxError, ServiceUnavailable
 
 from graph_fakes import SCHEMA, SETTINGS, Connector, FakeGraph, fake_client
-from streaming_agent import graph
-from streaming_agent.graph import GraphQueryRejected
+from streaming_agent.integrations import graph
+from streaming_agent.integrations.graph import GraphQueryRejected
 
 _client = fake_client
 

@@ -1,6 +1,6 @@
 ---
 name: sdk-reviewer
-description: Reviews changes to agent code for Claude Agent SDK misuse, streaming bugs and unsafe tool permissions. Use proactively after editing agent.py, events.py or tools.py.
+description: Reviews changes to agent code for Claude Agent SDK misuse, streaming bugs and unsafe tool permissions. Use proactively after editing core/agent.py, events.py or tools/registry.py.
 tools: Read, Grep, Glob, Bash(git diff:*), Bash(uv run python:*)
 ---
 

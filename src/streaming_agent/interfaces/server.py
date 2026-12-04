@@ -32,6 +32,12 @@ from pydantic import BaseModel, field_validator
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from streaming_agent.config import AgentConfig
+from streaming_agent.core.sessions import (
+    Session,
+    SessionLimitError,
+    SessionManager,
+    SessionNotFound,
+)
 from streaming_agent.events import (
     AgentEvent,
     LlmError,
@@ -39,8 +45,7 @@ from streaming_agent.events import (
     ToolCallFinished,
     TurnFinished,
 )
-from streaming_agent.observability import setup_tracing
-from streaming_agent.sessions import Session, SessionLimitError, SessionManager, SessionNotFound
+from streaming_agent.observability.tracing import setup_tracing
 
 log = logging.getLogger(__name__)
 

@@ -3,7 +3,7 @@ from typing import Any
 import httpx
 import pytest
 
-from streaming_agent import news
+from streaming_agent.integrations import news
 
 SAMPLE = {
     "articles": [

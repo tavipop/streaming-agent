@@ -1,6 +1,6 @@
 """Geopolitical news search via the GDELT DOC 2.0 API, plus validation of the event schema.
 
-No SDK types here: tools.py wraps these functions as agent tools.
+No SDK types here: tools/registry.py wraps these functions as agent tools.
 """
 
 from __future__ import annotations

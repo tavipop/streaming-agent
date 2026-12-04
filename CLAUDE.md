@@ -23,25 +23,26 @@ streaming (`include_partial_messages=True`).
 
 - `src/streaming_agent/config.py` – `AgentConfig`, env-driven (`AGENT_MODEL`, `AGENT_MAX_TURNS`, …).
   `AGENT_MAX_TURNS` (default 20, positive int) caps agent-loop turns per user message.
-- `src/streaming_agent/agent.py` – `StreamingAgent` wraps `ClaudeSDKClient`; `build_options()` is the single place SDK options are set
+- `src/streaming_agent/core/agent.py` – `StreamingAgent` wraps `ClaudeSDKClient`; `build_options()` is the single place SDK options are set
 - `src/streaming_agent/events.py` – pure mapping: raw SDK messages → `AgentEvent` (`TextDelta`, `ToolCallStarted`, `ToolCallFinished`, `TurnFinished`)
-- `src/streaming_agent/tools.py` – custom tools (`@tool`) served via an in-process MCP server;
+- `src/streaming_agent/tools/registry.py` – custom tools (`@tool`) served via an in-process MCP server;
   `enabled_tools(config)` adds the graph tools `graph_schema` / `graph_query` only when `NEO4J_URI` is set
-- `src/streaming_agent/graph.py` – Neo4j retail-graph RAG (no SDK types): `GraphClient` wraps
+- `src/streaming_agent/integrations/graph.py` – Neo4j retail-graph RAG (no SDK types): `GraphClient` wraps
   `langchain_neo4j.Neo4jGraph` (lazy connect on first use, one per process, READ session), read-only
   Cypher validation, row capping, system-prompt guidance, span attributes. Settings: `NEO4J_URI`
   (unset = graph off), `NEO4J_USERNAME` (default `neo4j`), `NEO4J_PASSWORD`, `NEO4J_DATABASE`
   (default `neo4j`), `AGENT_GRAPH_QUERY_TIMEOUT` (default 10 s), `AGENT_GRAPH_MAX_ROWS` (default 50).
   The DB must already exist, hold the data and have APOC (needed for the schema).
-- `src/streaming_agent/observability.py` – OpenTelemetry tracing: `TurnTracer` builds turn / `chat` /
+- `src/streaming_agent/integrations/news.py` – GDELT news search + event-schema validation (no SDK types)
+- `src/streaming_agent/observability/tracing.py` – OpenTelemetry tracing: `TurnTracer` builds turn / `chat` /
   `execute_tool` spans from the SDK message stream; `setup_tracing()` picks the exporter from env
   (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `AGENT_TRACE_CONSOLE=1`); `AGENT_TRACE_CONTENT=1` records content.
-- `src/streaming_agent/cli.py` – terminal REPL; only renders `AgentEvent`s
-- `src/streaming_agent/server.py` – FastAPI REST front end:
+- `src/streaming_agent/interfaces/cli.py` – terminal REPL; only renders `AgentEvent`s
+- `src/streaming_agent/interfaces/server.py` – FastAPI REST front end:
   `POST /sessions`, `POST /sessions/{id}/messages` (JSON `ChatResponse` envelope with `message`/`error`/
   `error_source`/`stop_reason`, or SSE with `Accept: text/event-stream`), `DELETE /sessions/{id}`. Auth via `X-API-Key`
   against `AGENT_API_KEYS` (unset = off). Also `AGENT_API_HOST/PORT`, `AGENT_CORS_ORIGINS`.
-- `src/streaming_agent/sessions.py` – `SessionManager`: one `StreamingAgent` (= one CLI process) per session;
+- `src/streaming_agent/core/sessions.py` – `SessionManager`: one `StreamingAgent` (= one CLI process) per session;
   `AGENT_MAX_SESSIONS`, `AGENT_SESSION_TTL` (idle reaper), `AGENT_TURN_TIMEOUT`. Failed turns discard the session.
 - `tests/` – offline unit tests; `test_agent_live.py` is marked `live`
 - `.claude/agents/` – `developer.md`, `reviewer.md`, `qa.md` (development workflow, see below), plus
@@ -56,7 +57,7 @@ streaming (`include_partial_messages=True`).
 - Python 3.11+, full type hints, `mypy --strict` must pass.
 - Keep streaming logic in `events.py` pure (no I/O) so it's testable with fake messages.
   Front ends consume `AgentEvent`s and never touch raw SDK types.
-- New tool: add an `@tool` function in `tools.py`, append to `TOOLS`, add a unit test calling
+- New tool: add an `@tool` function in `tools/registry.py`, append to `TOOLS`, add a unit test calling
   `tool.handler(...)`. It is auto-allowed as `mcp__agent_tools__<name>`. Use `/add-tool`.
 - New SDK option: change `build_options()` only, and cover it in `tests/test_config.py`.
 - New env setting: add it to `AgentConfig` (not ad-hoc `os.environ` reads elsewhere), give it a safe
@@ -68,7 +69,7 @@ streaming (`include_partial_messages=True`).
 - Unit tests must not hit the network. Anything needing the API gets `@pytest.mark.live`.
 - Tests: one behaviour per test, descriptive names, fake SDK messages instead of real clients,
   no real sleeps (inject clocks / timeouts).
-- No dead code, commented-out code, or stray `print()` outside `cli.py`.
+- No dead code, commented-out code, or stray `print()` outside `interfaces/cli.py`.
 - Never read, print or commit `.env` or API keys.
 
 ## Quality gates (Definition of Done)
@@ -84,7 +85,7 @@ so a gate reports the true state. `/check` must run this same set.
 | 4 | Types             | `uv run mypy`                                                  | Zero errors (`--strict`) |
 | 5 | Unit tests        | `uv run pytest`                                                | 100% pass, offline, no `live` tests selected |
 | 6 | Coverage          | `uv run pytest --cov=streaming_agent --cov-report=term-missing` | ≥ 85% overall, no drop; new/changed code covered <!-- TODO: confirm threshold --> |
-| 7 | Live test         | `uv run pytest -m live`                                        | Pass, **only when** the change touches `agent.py`, `build_options()`, `events.py`, or `tools.py` **and** `ANTHROPIC_API_KEY` is already set in the environment. Otherwise report "not run" with the reason. |
+| 7 | Live test         | `uv run pytest -m live`                                        | Pass, **only when** the change touches `core/agent.py`, `build_options()`, `events.py`, or `tools/registry.py` **and** `ANTHROPIC_API_KEY` is already set in the environment. Otherwise report "not run" with the reason. |
 | 8 | Functional QA     | `qa` subagent                                                  | Verdict = PASS |
 
 CI (`.github/workflows/ci.yml`) runs the gate 1–5 commands and the gate 6 command with `--cov-fail-under=85` on every
@@ -102,7 +103,7 @@ Subagents in `.claude/agents/`:
 - **developer** evaluates the requirement, returns clarification questions, implements with tests, and runs every quality gate.
 - **reviewer** does a read-only code review of the diff against the requirement and these conventions
   (`APPROVE` / `CHANGES_REQUESTED`). **sdk-reviewer** adds an SDK-specific review when the change touches
-  `agent.py`, `build_options()`, `events.py` or `tools.py`.
+  `core/agent.py`, `build_options()`, `events.py` or `tools/registry.py`.
 - **qa** independently verifies each acceptance criterion against real behaviour. It never edits `src/` or `tests/`.
 
 The main session orchestrates:

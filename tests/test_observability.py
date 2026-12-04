@@ -17,8 +17,9 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 
-from streaming_agent import graph, observability
-from streaming_agent.observability import TurnTracer
+from streaming_agent.integrations import graph
+from streaming_agent.observability import tracing as observability
+from streaming_agent.observability.tracing import TurnTracer
 
 MODEL = "claude-sonnet-5-5"
 

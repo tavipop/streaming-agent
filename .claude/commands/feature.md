@@ -29,8 +29,8 @@ Steps:
 5. Implementation. Resume `developer` to implement. Do not touch other feature files than the ones indicated.
 6. Review. When `developer` reports READY_FOR_QA with gates 1–7 green (or 7 justified as not run),
    delegate to the `reviewer` subagent with the requirement, the agreed clarifications, and the
-   developer's change list and quality-gate table. If the change touches `agent.py`,
-   `build_options()`, `events.py` or `tools.py`, also run `sdk-reviewer`. Review passes only when:
+   developer's change list and quality-gate table. If the change touches `core/agent.py`,
+   `build_options()`, `events.py` or `tools/registry.py`, also run `sdk-reviewer`. Review passes only when:
    - `reviewer` returns APPROVE (its "Blocking" list is empty), and
    - `sdk-reviewer` (if run) reports no findings. `sdk-reviewer` has no verdict, and its checklist only
      covers streaming correctness, SDK misuse, tool safety and missing offline tests, so treat every

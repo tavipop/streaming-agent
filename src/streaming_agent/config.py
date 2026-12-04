@@ -26,18 +26,18 @@ class AgentConfig:
     system_prompt: str = DEFAULT_SYSTEM_PROMPT
     max_turns: int = 20
     # Built-in Claude Code tools the agent may use without asking. Custom tools from
-    # tools.py are added automatically. Keep this list tight; widen it deliberately.
+    # tools/registry.py are added automatically. Keep this list tight; widen it deliberately.
     allowed_tools: list[str] = field(default_factory=lambda: ["Read", "Glob", "Grep"])
     permission_mode: PermissionMode = "default"
     # Record prompts, model output and tool I/O in traces (metadata only when False).
     trace_content: bool = False
-    # REST API (server.py): session lifetime/limits, per-turn timeout and accepted API keys
-    # (empty = auth off, local dev only).
+    # REST API (interfaces/server.py): session lifetime/limits, per-turn timeout and accepted
+    # API keys (empty = auth off, local dev only).
     session_ttl_s: float = 1800.0
     max_sessions: int = 20
     turn_timeout_s: float = 300.0
     api_keys: frozenset[str] = frozenset()
-    # Neo4j retail graph (graph.py). neo4j_uri=None disables the graph tools entirely.
+    # Neo4j retail graph (integrations/graph.py). neo4j_uri=None disables the graph tools entirely.
     neo4j_uri: str | None = None
     neo4j_username: str = "neo4j"
     neo4j_password: str = field(default="", repr=False)

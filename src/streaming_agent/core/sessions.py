@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, Protocol
 
-from streaming_agent.agent import StreamingAgent
 from streaming_agent.config import AgentConfig
+from streaming_agent.core.agent import StreamingAgent
 from streaming_agent.events import AgentEvent
 
 log = logging.getLogger(__name__)

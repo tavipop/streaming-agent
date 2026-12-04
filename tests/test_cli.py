@@ -2,8 +2,8 @@ from typing import Any
 
 import pytest
 
-from streaming_agent.cli import render
 from streaming_agent.events import TurnFinished
+from streaming_agent.interfaces.cli import render
 
 
 def _finished(**kw: Any) -> TurnFinished:

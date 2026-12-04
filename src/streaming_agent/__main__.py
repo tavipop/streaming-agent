@@ -1,3 +1,3 @@
-from streaming_agent.cli import main
+from streaming_agent.interfaces.cli import main
 
 main()

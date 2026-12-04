@@ -17,8 +17,8 @@ dependencies = [
 ]
 
 [project.scripts]
-streaming-agent = "streaming_agent.cli:main"
-streaming-agent-api = "streaming_agent.server:main"
+streaming-agent = "streaming_agent.interfaces.cli:main"
+streaming-agent-api = "streaming_agent.interfaces.server:main"
 
 [dependency-groups]
 dev = [

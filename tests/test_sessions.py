@@ -4,8 +4,8 @@ from typing import Any
 import pytest
 
 from streaming_agent.config import AgentConfig
+from streaming_agent.core.sessions import SessionLimitError, SessionManager, SessionNotFound
 from streaming_agent.events import AgentEvent
-from streaming_agent.sessions import SessionLimitError, SessionManager, SessionNotFound
 
 
 class FakeAgent:
