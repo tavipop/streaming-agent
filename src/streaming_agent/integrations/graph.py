@@ -1,11 +1,12 @@
 """Neo4j retail graph access for RAG: schema, read-only Cypher validation and result shaping.
 
-No SDK types here: tools.py wraps GraphClient as the `graph_schema` / `graph_query` agent tools.
+No SDK types here: tools/registry.py wraps GraphClient as the `graph_schema` / `graph_query`
+agent tools.
 The runtime agent writes the Cypher itself from the schema; this module only guards and runs it.
 
 Every tool result is a JSON object with `duration_ms`. Successful queries add `row_count`,
 `returned`, `truncated` and `rows`; failures add `error` and `error_class`.
-observability.py reads the metadata fields (never the rows) via `result_attributes()`.
+observability/tracing.py reads the metadata fields (never the rows) via `result_attributes()`.
 """
 
 from __future__ import annotations

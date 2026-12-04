@@ -38,8 +38,8 @@ from opentelemetry.sdk.trace.export import (
 )
 from opentelemetry.trace import Span, Status, StatusCode
 
-from streaming_agent import graph
 from streaming_agent.events import is_max_turns
+from streaming_agent.integrations import graph
 
 CONTENT_LIMIT = 4000
 _ENDPOINT_VARS = ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")

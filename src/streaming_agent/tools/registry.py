@@ -13,8 +13,8 @@ from typing import Any
 
 from claude_agent_sdk import SdkMcpTool, create_sdk_mcp_server, tool
 
-from streaming_agent import graph, news
 from streaming_agent.config import AgentConfig
+from streaming_agent.integrations import graph, news
 
 SERVER_NAME = "agent_tools"
 

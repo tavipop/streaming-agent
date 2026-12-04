@@ -3,7 +3,7 @@
 import itertools
 from typing import Any
 
-from streaming_agent.graph import GraphClient, GraphSettings
+from streaming_agent.integrations.graph import GraphClient, GraphSettings
 
 SETTINGS = GraphSettings(
     uri="bolt://graph:7687",

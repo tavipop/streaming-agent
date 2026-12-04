@@ -7,8 +7,8 @@ import sys
 
 from dotenv import load_dotenv
 
-from streaming_agent.agent import StreamingAgent
 from streaming_agent.config import AgentConfig
+from streaming_agent.core.agent import StreamingAgent
 from streaming_agent.events import (
     AgentEvent,
     LlmError,
@@ -17,7 +17,7 @@ from streaming_agent.events import (
     ToolCallStarted,
     TurnFinished,
 )
-from streaming_agent.observability import setup_tracing, tracing_target
+from streaming_agent.observability.tracing import setup_tracing, tracing_target
 
 DIM, RESET = "\033[2m", "\033[0m"
 

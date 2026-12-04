@@ -9,10 +9,11 @@ from typing import Any
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 from opentelemetry import trace
 
-from streaming_agent import graph, tools
 from streaming_agent.config import AgentConfig
 from streaming_agent.events import AgentEvent, to_agent_events
-from streaming_agent.observability import TurnTracer
+from streaming_agent.integrations import graph
+from streaming_agent.observability.tracing import TurnTracer
+from streaming_agent.tools import registry as tools
 
 
 def build_options(config: AgentConfig) -> ClaudeAgentOptions:

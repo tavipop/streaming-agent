@@ -9,8 +9,10 @@ import re
 
 import pytest
 
-from streaming_agent import AgentConfig, StreamingAgent, graph, tools
+from streaming_agent import AgentConfig, StreamingAgent
 from streaming_agent.events import AgentEvent, TextDelta, ToolCallFinished, TurnFinished
+from streaming_agent.integrations import graph
+from streaming_agent.tools import registry as tools
 
 pytestmark = [
     pytest.mark.live,

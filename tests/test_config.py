@@ -1,8 +1,8 @@
 import pytest
 
-from streaming_agent import tools
-from streaming_agent.agent import build_options
 from streaming_agent.config import AgentConfig
+from streaming_agent.core.agent import build_options
+from streaming_agent.tools import registry as tools
 
 
 def test_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
