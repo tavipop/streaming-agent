@@ -33,6 +33,14 @@ streaming (`include_partial_messages=True`).
   (unset = graph off), `NEO4J_USERNAME` (default `neo4j`), `NEO4J_PASSWORD`, `NEO4J_DATABASE`
   (default `neo4j`), `AGENT_GRAPH_QUERY_TIMEOUT` (default 10 s), `AGENT_GRAPH_MAX_ROWS` (default 50).
   The DB must already exist, hold the data and have APOC (needed for the schema).
+- `src/streaming_agent/knowledge/model.py` – pure ontology extraction model (no I/O, no SDK types): `Extraction`
+  dataclasses, `VocabularyEntry`, `EXTRACTION_SCHEMA`, name normalizers, `validate_extraction()` (drops malformed
+  items, never raises on model output)
+- `src/streaming_agent/knowledge/extractor.py` – `KnowledgeExtractor`: one separate structured-output
+  `claude_agent_sdk.query()` call per user/assistant exchange (own `extraction_options()`: no tools, `max_turns=1`,
+  `setting_sources=[]`; `query` injected for tests), raises `KnowledgeExtractionError`. Not wired into the agent,
+  CLI or REST yet. Settings: `AGENT_KNOWLEDGE_MODEL` (default `claude-haiku-5-5`),
+  `AGENT_KNOWLEDGE_MIN_CONFIDENCE` (default `0.6`, float in [0, 1]; lower-confidence relations are dropped).
 - `src/streaming_agent/integrations/news.py` – GDELT news search + event-schema validation (no SDK types)
 - `src/streaming_agent/observability/tracing.py` – OpenTelemetry tracing: `TurnTracer` builds turn / `chat` /
   `execute_tool` spans from the SDK message stream; `setup_tracing()` picks the exporter from env

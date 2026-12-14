@@ -44,6 +44,10 @@ class AgentConfig:
     neo4j_database: str = "neo4j"
     graph_query_timeout_s: float = 10.0
     graph_max_rows: int = 50
+    # Knowledge extraction (knowledge/extractor.py): a separate structured-output Claude call per
+    # exchange. Relations below the minimum confidence (0-1) are dropped.
+    knowledge_model: str = "claude-haiku-5-5"
+    knowledge_min_confidence: float = 0.6
 
     @property
     def graph_enabled(self) -> bool:
@@ -77,6 +81,11 @@ class AgentConfig:
                 "AGENT_GRAPH_QUERY_TIMEOUT", defaults.graph_query_timeout_s
             ),
             graph_max_rows=_positive_int("AGENT_GRAPH_MAX_ROWS", defaults.graph_max_rows),
+            knowledge_model=os.getenv("AGENT_KNOWLEDGE_MODEL", "").strip()
+            or defaults.knowledge_model,
+            knowledge_min_confidence=_unit_float(
+                "AGENT_KNOWLEDGE_MIN_CONFIDENCE", defaults.knowledge_min_confidence
+            ),
         )
 
 
@@ -88,6 +97,17 @@ def _positive_float(name: str, default: float) -> float:
         value = 0.0
     if not math.isfinite(value) or value <= 0:
         raise ValueError(f"{name} must be a positive number, got {raw!r}")
+    return value
+
+
+def _unit_float(name: str, default: float) -> float:
+    raw = os.getenv(name, str(default))
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not 0.0 <= value <= 1.0:
+        raise ValueError(f"{name} must be a number between 0 and 1, got {raw!r}")
     return value
 
 
