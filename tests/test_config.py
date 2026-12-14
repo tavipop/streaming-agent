@@ -150,3 +150,50 @@ def test_options_with_graph_add_tools_and_prompt(monkeypatch: pytest.MonkeyPatch
     assert isinstance(opts.system_prompt, str)
     assert opts.system_prompt.startswith(cfg.system_prompt)
     assert "LIMIT (at most 30)" in opts.system_prompt
+
+
+KNOWLEDGE_VARS = ("AGENT_KNOWLEDGE_MODEL", "AGENT_KNOWLEDGE_MIN_CONFIDENCE")
+
+
+@pytest.fixture
+def no_knowledge_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    monkeypatch.setattr("streaming_agent.config.load_dotenv", lambda: False)  # ignore local .env
+    for var in KNOWLEDGE_VARS:
+        monkeypatch.delenv(var, raising=False)
+    return monkeypatch
+
+
+def test_knowledge_settings_defaults(no_knowledge_env: pytest.MonkeyPatch) -> None:
+    cfg = AgentConfig.from_env()
+    assert cfg.knowledge_model == "claude-haiku-5-5"
+    assert cfg.knowledge_min_confidence == 0.6
+
+
+def test_knowledge_settings_from_env(no_knowledge_env: pytest.MonkeyPatch) -> None:
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_MODEL", "claude-sonnet-5-5")
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_MIN_CONFIDENCE", "0.85")
+    cfg = AgentConfig.from_env()
+    assert cfg.knowledge_model == "claude-sonnet-5-5"
+    assert cfg.knowledge_min_confidence == 0.85
+
+
+def test_blank_knowledge_model_uses_default(no_knowledge_env: pytest.MonkeyPatch) -> None:
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_MODEL", "  ")
+    assert AgentConfig.from_env().knowledge_model == "claude-haiku-5-5"
+
+
+@pytest.mark.parametrize("value", ["0", "1", "1.0"])
+def test_knowledge_min_confidence_bounds_are_accepted(
+    no_knowledge_env: pytest.MonkeyPatch, value: str
+) -> None:
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_MIN_CONFIDENCE", value)
+    assert AgentConfig.from_env().knowledge_min_confidence == float(value)
+
+
+@pytest.mark.parametrize("value", ["abc", "nan", "inf", "-0.1", "1.5", ""])
+def test_invalid_knowledge_min_confidence_is_rejected(
+    no_knowledge_env: pytest.MonkeyPatch, value: str
+) -> None:
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_MIN_CONFIDENCE", value)
+    with pytest.raises(ValueError, match=rf"AGENT_KNOWLEDGE_MIN_CONFIDENCE.*{value!r}"):
+        AgentConfig.from_env()
