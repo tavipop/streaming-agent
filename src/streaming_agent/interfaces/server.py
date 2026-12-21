@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import secrets
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -44,7 +44,9 @@ from streaming_agent.events import (
     TextDelta,
     ToolCallFinished,
     TurnFinished,
+    final_text,
 )
+from streaming_agent.knowledge.worker import KnowledgeWorker, build_worker
 from streaming_agent.observability.tracing import setup_tracing
 
 log = logging.getLogger(__name__)
@@ -150,7 +152,7 @@ class TurnSummary:
             base.error, base.error_source = True, "backend"
             base.error_detail = "turn ended without a result"
             return 500, base
-        base.message = done.result if done.result is not None else "".join(self.text)
+        base.message = final_text(done, self.text)
         return 200, base
 
 
@@ -169,7 +171,10 @@ def sse(event: str, data: Any) -> str:
 
 
 def create_app(
-    config: AgentConfig | None = None, *, manager: SessionManager | None = None
+    config: AgentConfig | None = None,
+    *,
+    manager: SessionManager | None = None,
+    knowledge_factory: Callable[[AgentConfig], KnowledgeWorker | None] = build_worker,
 ) -> FastAPI:
     config = config or AgentConfig.from_env()
     sessions = manager if manager is not None else SessionManager(config)
@@ -177,6 +182,10 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         provider = setup_tracing()
+        worker = knowledge_factory(config)
+        if worker is not None:
+            worker.start()
+            sessions.knowledge = worker
         reaper = asyncio.create_task(sessions.run_reaper())
         try:
             yield
@@ -185,6 +194,9 @@ def create_app(
             with contextlib.suppress(asyncio.CancelledError):
                 await reaper
             await sessions.close_all()
+            if worker is not None:
+                sessions.knowledge = None
+                await worker.stop(config.knowledge_drain_timeout_s)
             if provider is not None:
                 provider.shutdown()
 

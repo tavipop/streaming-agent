@@ -365,3 +365,15 @@ def test_non_graph_tool_span_has_no_graph_attributes(exporter: InMemorySpanExpor
     _run(_tracer(exporter), _turn_messages())
     (span,) = _by_name(exporter)["execute_tool mcp__agent_tools__add"]
     assert "db.system.name" not in (span.attributes or {})
+
+
+def test_span_context_is_invalid_before_start(exporter: InMemorySpanExporter) -> None:
+    assert not _tracer(exporter).span_context.is_valid
+
+
+def test_span_context_matches_turn_span_after_finish(exporter: InMemorySpanExporter) -> None:
+    tracer = _tracer(exporter)
+    tracer.start("hi")
+    tracer.finish()
+    (turn,) = exporter.get_finished_spans()
+    assert tracer.span_context == turn.context

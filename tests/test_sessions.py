@@ -3,6 +3,7 @@ from typing import Any
 
 import pytest
 
+from agent_fakes import RecordingSink
 from streaming_agent.config import AgentConfig
 from streaming_agent.core.sessions import SessionLimitError, SessionManager, SessionNotFound
 from streaming_agent.events import AgentEvent
@@ -85,3 +86,34 @@ async def test_failing_shutdown_does_not_propagate() -> None:
     manager.discard(other.id)
     await manager.close_all()
     assert len(manager) == 0
+
+
+class RecordingFactory:
+    """Agent factory that records how it was called (knowledge pipeline wiring)."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def __call__(self, *args: Any, **kwargs: Any) -> FakeAgent:
+        self.calls.append((args, kwargs))
+        return FakeAgent(args[0])
+
+
+async def test_manager_calls_factory_with_config_only_when_knowledge_off() -> None:
+    factory = RecordingFactory()
+    config = AgentConfig()
+    await SessionManager(config, agent_factory=factory).create()
+    assert factory.calls == [((config,), {})]
+
+
+async def test_manager_passes_session_id_and_sink_to_factory() -> None:
+    factory = RecordingFactory()
+    sink = RecordingSink()
+    manager = SessionManager(AgentConfig(), agent_factory=factory, knowledge=sink)
+    first = await manager.create()
+    second = await manager.create()
+    assert [kw for _, kw in factory.calls] == [
+        {"session_id": first.id, "knowledge": sink},
+        {"session_id": second.id, "knowledge": sink},
+    ]
+    assert first.id != second.id

@@ -36,7 +36,7 @@ from opentelemetry.sdk.trace.export import (
     ConsoleSpanExporter,
     SimpleSpanProcessor,
 )
-from opentelemetry.trace import Span, Status, StatusCode
+from opentelemetry.trace import INVALID_SPAN_CONTEXT, Span, SpanContext, Status, StatusCode
 
 from streaming_agent.events import is_max_turns
 from streaming_agent.integrations import graph
@@ -104,6 +104,7 @@ class TurnTracer:
         self._max_turns = max_turns
         self._clock = clock
         self._turn: Span | None = None
+        self._span_context: SpanContext = INVALID_SPAN_CONTEXT
         # Keyed by parent_tool_use_id: None is the main agent, anything else a subagent.
         self._llm: dict[str | None, _LlmCall] = {}
         self._tools: dict[str, Span] = {}
@@ -116,10 +117,16 @@ class TurnTracer:
             start_time=self._clock(),
             attributes={"openinference.span.kind": "CHAIN", "gen_ai.request.model": self._model},
         )
+        self._span_context = self._turn.get_span_context()
         if self._max_turns is not None:
             self._turn.set_attribute("agent.max_turns", self._max_turns)
         if self._record_content:
             self._turn.set_attribute("input.value", truncate(prompt))
+
+    @property
+    def span_context(self) -> SpanContext:
+        """The turn span's context (stays available after finish(), for linking other spans)."""
+        return self._span_context
 
     async def wrap(self, messages: AsyncIterator[Any]) -> AsyncIterator[Any]:
         """Pass messages through unchanged, observing each one."""
