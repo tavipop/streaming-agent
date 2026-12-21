@@ -48,6 +48,10 @@ class AgentConfig:
     # exchange. Relations below the minimum confidence (0-1) are dropped.
     knowledge_model: str = "claude-haiku-5-5"
     knowledge_min_confidence: float = 0.6
+    # Knowledge store (knowledge/store.py): write-enabled Neo4j database on the NEO4J_* server and
+    # the number of classes / relation types offered to the extractor as vocabulary.
+    knowledge_database: str = "knowledge"
+    knowledge_vocab_size: int = 100
 
     @property
     def graph_enabled(self) -> bool:
@@ -85,6 +89,11 @@ class AgentConfig:
             or defaults.knowledge_model,
             knowledge_min_confidence=_unit_float(
                 "AGENT_KNOWLEDGE_MIN_CONFIDENCE", defaults.knowledge_min_confidence
+            ),
+            knowledge_database=os.getenv("AGENT_KNOWLEDGE_DATABASE", "").strip()
+            or defaults.knowledge_database,
+            knowledge_vocab_size=_positive_int(
+                "AGENT_KNOWLEDGE_VOCAB_SIZE", defaults.knowledge_vocab_size
             ),
         )
 

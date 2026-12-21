@@ -152,7 +152,12 @@ def test_options_with_graph_add_tools_and_prompt(monkeypatch: pytest.MonkeyPatch
     assert "LIMIT (at most 30)" in opts.system_prompt
 
 
-KNOWLEDGE_VARS = ("AGENT_KNOWLEDGE_MODEL", "AGENT_KNOWLEDGE_MIN_CONFIDENCE")
+KNOWLEDGE_VARS = (
+    "AGENT_KNOWLEDGE_MODEL",
+    "AGENT_KNOWLEDGE_MIN_CONFIDENCE",
+    "AGENT_KNOWLEDGE_DATABASE",
+    "AGENT_KNOWLEDGE_VOCAB_SIZE",
+)
 
 
 @pytest.fixture
@@ -167,14 +172,20 @@ def test_knowledge_settings_defaults(no_knowledge_env: pytest.MonkeyPatch) -> No
     cfg = AgentConfig.from_env()
     assert cfg.knowledge_model == "claude-haiku-5-5"
     assert cfg.knowledge_min_confidence == 0.6
+    assert cfg.knowledge_database == "knowledge"
+    assert cfg.knowledge_vocab_size == 100
 
 
 def test_knowledge_settings_from_env(no_knowledge_env: pytest.MonkeyPatch) -> None:
     no_knowledge_env.setenv("AGENT_KNOWLEDGE_MODEL", "claude-sonnet-5-5")
     no_knowledge_env.setenv("AGENT_KNOWLEDGE_MIN_CONFIDENCE", "0.85")
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_DATABASE", "ontology")
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_VOCAB_SIZE", "25")
     cfg = AgentConfig.from_env()
     assert cfg.knowledge_model == "claude-sonnet-5-5"
     assert cfg.knowledge_min_confidence == 0.85
+    assert cfg.knowledge_database == "ontology"
+    assert cfg.knowledge_vocab_size == 25
 
 
 def test_blank_knowledge_model_uses_default(no_knowledge_env: pytest.MonkeyPatch) -> None:
@@ -196,4 +207,18 @@ def test_invalid_knowledge_min_confidence_is_rejected(
 ) -> None:
     no_knowledge_env.setenv("AGENT_KNOWLEDGE_MIN_CONFIDENCE", value)
     with pytest.raises(ValueError, match=rf"AGENT_KNOWLEDGE_MIN_CONFIDENCE.*{value!r}"):
+        AgentConfig.from_env()
+
+
+def test_blank_knowledge_database_uses_default(no_knowledge_env: pytest.MonkeyPatch) -> None:
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_DATABASE", "  ")
+    assert AgentConfig.from_env().knowledge_database == "knowledge"
+
+
+@pytest.mark.parametrize("value", ["abc", "0", "-1", "1.5", ""])
+def test_invalid_knowledge_vocab_size_is_rejected(
+    no_knowledge_env: pytest.MonkeyPatch, value: str
+) -> None:
+    no_knowledge_env.setenv("AGENT_KNOWLEDGE_VOCAB_SIZE", value)
+    with pytest.raises(ValueError, match=rf"AGENT_KNOWLEDGE_VOCAB_SIZE.*{value!r}"):
         AgentConfig.from_env()

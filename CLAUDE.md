@@ -41,6 +41,15 @@ streaming (`include_partial_messages=True`).
   `setting_sources=[]`; `query` injected for tests), raises `KnowledgeExtractionError`. Not wired into the agent,
   CLI or REST yet. Settings: `AGENT_KNOWLEDGE_MODEL` (default `claude-haiku-5-5`),
   `AGENT_KNOWLEDGE_MIN_CONFIDENCE` (default `0.6`, float in [0, 1]; lower-confidence relations are dropped).
+- `src/streaming_agent/knowledge/store.py` – `KnowledgeStore`: persists an `Extraction` into a write-enabled Neo4j
+  database as ontology (`Class`, `RelationType`, `PropertyKey`, `SUBCLASS_OF`) plus facts (`Entity`, `INSTANCE_OF`,
+  native typed relations via `apoc.merge.relationship`, `POSSIBLY_SAME_AS`, `Source`-`MENTIONS` provenance).
+  No SDK types; lazy driver (injected for tests), thread offload, idempotent `ensure_schema()`, one write
+  transaction per `upsert()`, `vocabulary(limit)` for the extractor; raises `KnowledgeStoreError`. Entity
+  properties are stored as `prop_<key>`. Not wired into the agent, CLI or REST yet. Reuses `NEO4J_URI` /
+  `NEO4J_USERNAME` / `NEO4J_PASSWORD` and `AGENT_GRAPH_QUERY_TIMEOUT`; needs APOC and an existing database.
+  Settings: `AGENT_KNOWLEDGE_DATABASE` (default `knowledge`), `AGENT_KNOWLEDGE_VOCAB_SIZE` (default `100`,
+  positive int).
 - `src/streaming_agent/integrations/news.py` – GDELT news search + event-schema validation (no SDK types)
 - `src/streaming_agent/observability/tracing.py` – OpenTelemetry tracing: `TurnTracer` builds turn / `chat` /
   `execute_tool` spans from the SDK message stream; `setup_tracing()` picks the exporter from env
