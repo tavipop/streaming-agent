@@ -1,11 +1,16 @@
 import json
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
-from graph_fakes import SCHEMA, FakeGraph, fake_client
+from graph_fakes import SCHEMA, Connector, FakeGraph, fake_client
+from reader_fakes import OntologyGraph, fake_reader
 from streaming_agent.config import AgentConfig
 from streaming_agent.integrations import news
+from streaming_agent.integrations.graph import GraphSettings
+from streaming_agent.knowledge import reader as knowledge_reader
+from streaming_agent.knowledge.reader import KnowledgeReader
 from streaming_agent.tools import registry as tools
 
 
@@ -122,3 +127,115 @@ async def test_graph_query_tool_turns_unexpected_errors_into_results() -> None:
     )
     assert result["is_error"] is True
     assert json.loads(result["content"][0]["text"])["error_class"] == "RuntimeError"
+
+
+# ---- knowledge read tools (ITEM-8) -----------------------------------------------------
+
+KNOWLEDGE_ON = AgentConfig(neo4j_uri="bolt://graph:7687", knowledge_tools_enabled=True)
+
+
+def _knowledge_tools(backend: OntologyGraph) -> dict[str, Any]:
+    return {t.name: t for t in tools.knowledge_tools(fake_reader(backend))}
+
+
+def _no_reader(*args: object) -> None:
+    raise AssertionError("no knowledge reader may be created")
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        AgentConfig(),
+        AgentConfig(neo4j_uri="bolt://graph:7687"),
+        AgentConfig(knowledge_tools_enabled=True),
+    ],
+)
+def test_knowledge_tools_off_unless_enabled_with_neo4j_uri(
+    monkeypatch: pytest.MonkeyPatch, config: AgentConfig
+) -> None:
+    monkeypatch.setattr(knowledge_reader, "shared_reader", _no_reader)
+    names = tools.allowed_tool_names(tools.enabled_tools(config))
+    assert not [name for name in names if "knowledge" in name]
+
+
+def test_knowledge_tools_follow_base_and_graph_tools() -> None:
+    names = tools.allowed_tool_names(tools.enabled_tools(KNOWLEDGE_ON))
+    assert names == [
+        *tools.allowed_tool_names(tools.TOOLS),
+        "mcp__agent_tools__graph_schema",
+        "mcp__agent_tools__graph_query",
+        "mcp__agent_tools__knowledge_schema",
+        "mcp__agent_tools__knowledge_query",
+    ]
+
+
+def test_knowledge_tools_use_the_shared_reader_with_vocab_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[GraphSettings, int]] = []
+
+    def recording(settings: GraphSettings, vocab_size: int) -> KnowledgeReader:
+        seen.append((settings, vocab_size))
+        return fake_reader(OntologyGraph())
+
+    monkeypatch.setattr(knowledge_reader, "shared_reader", recording)
+    tools.enabled_tools(replace(KNOWLEDGE_ON, knowledge_vocab_size=12, knowledge_database="kb"))
+    ((settings, vocab_size),) = seen
+    assert (settings.database, vocab_size) == ("kb", 12)
+
+
+async def test_knowledge_schema_tool_returns_ontology_json() -> None:
+    result = await _knowledge_tools(OntologyGraph())["knowledge_schema"].handler({})
+    assert "is_error" not in result
+    payload = json.loads(result["content"][0]["text"])
+    assert [c["name"] for c in payload["classes"]] == ["Person", "Agent"]
+    assert payload["property_keys"] == ["birth_year"]
+
+
+async def test_knowledge_query_tool_returns_rows_as_json() -> None:
+    backend = OntologyGraph(rows=[{"employer": "Acme"}])
+    result = await _knowledge_tools(backend)["knowledge_query"].handler(
+        {"cypher": "MATCH (e:Entity)-[:WORKS_FOR]->(o) RETURN o.name AS employer LIMIT 1"}
+    )
+    assert "is_error" not in result
+    assert json.loads(result["content"][0]["text"])["rows"] == [{"employer": "Acme"}]
+
+
+async def test_knowledge_query_tool_flags_rejected_query_as_error() -> None:
+    backend = OntologyGraph()
+    result = await _knowledge_tools(backend)["knowledge_query"].handler(
+        {"cypher": "MERGE (e:Entity {name: 'x'})"}
+    )
+    assert result["is_error"] is True
+    assert json.loads(result["content"][0]["text"])["error_class"] == "GraphQueryRejected"
+    assert backend.calls == []
+
+
+@pytest.mark.parametrize("name", ["knowledge_schema", "knowledge_query"])
+async def test_knowledge_tools_report_unavailable_database_as_error(name: str) -> None:
+    backend = OntologyGraph()
+    tool = {t.name: t for t in tools.knowledge_tools(fake_reader(backend, Connector(backend, 1)))}
+    result = await tool[name].handler({"cypher": "MATCH (e) RETURN e LIMIT 1"})
+    assert result["is_error"] is True
+    text = result["content"][0]["text"]
+    assert json.loads(text)["error"] == "knowledge database unavailable"
+    assert "s3cret" not in text
+
+
+def test_tool_databases_map_enabled_database_tools_to_their_database() -> None:
+    config = replace(KNOWLEDGE_ON, neo4j_database="retail", knowledge_database="kb")
+    assert tools.tool_databases(config) == {
+        "graph_query": "retail",
+        "graph_schema": "retail",
+        "knowledge_query": "kb",
+        "knowledge_schema": "kb",
+    }
+
+
+def test_tool_databases_only_graph_without_knowledge_tools() -> None:
+    config = AgentConfig(neo4j_uri="bolt://graph:7687", neo4j_database="retail")
+    assert tools.tool_databases(config) == {"graph_query": "retail", "graph_schema": "retail"}
+
+
+def test_tool_databases_empty_without_neo4j_uri() -> None:
+    assert tools.tool_databases(AgentConfig(knowledge_tools_enabled=True)) == {}

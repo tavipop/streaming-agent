@@ -17,7 +17,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -27,6 +27,7 @@ from neo4j.exceptions import AuthError, DriverError, Neo4jError
 TOOL_NAMES = frozenset({"graph_schema", "graph_query"})
 UNAVAILABLE_MESSAGE = "graph database unavailable"
 UNEXPECTED_MESSAGE = "graph request failed unexpectedly"
+DATABASE_NOT_FOUND = "Neo.ClientError.Database.DatabaseNotFound"
 
 # Read-only Cypher guard (the READ access-mode session is the second layer):
 #  1. strings and comments (`//` ends at \r or \n) are blanked, backtick names unquoted
@@ -249,10 +250,11 @@ def _result_text(content: Any) -> str:
     return str(content)
 
 
-def connect_neo4j(settings: GraphSettings) -> GraphBackend:
-    """Open a Neo4jGraph (verifies connectivity and loads the schema; needs APOC)."""
+def connect_neo4j(settings: GraphSettings, *, refresh_schema: bool = True) -> GraphBackend:
+    """Open a Neo4jGraph: verifies connectivity, loads the schema (needs APOC) if refresh_schema."""
     from langchain_neo4j import Neo4jGraph  # heavy import, only when the graph is used
 
+    extra: dict[str, Any] = {} if refresh_schema else {"refresh_schema": False}
     return Neo4jGraph(
         url=settings.uri,
         username=settings.username,
@@ -260,6 +262,7 @@ def connect_neo4j(settings: GraphSettings) -> GraphBackend:
         database=settings.database,
         timeout=settings.timeout_s,
         sanitize=True,
+        **extra,
     )
 
 
@@ -272,10 +275,15 @@ class GraphClient:
         *,
         connect: Callable[[GraphSettings], GraphBackend] = connect_neo4j,
         clock: Callable[[], float] = time.perf_counter,
+        unavailable_message: str = UNAVAILABLE_MESSAGE,
+        database_not_found_unavailable: bool = False,
     ) -> None:
         self.settings = settings
         self._connect = connect
         self._clock = clock
+        self._unavailable_message = unavailable_message
+        # A missing database counts as unavailable (instead of a query error to fix) when set.
+        self._database_not_found_unavailable = database_not_found_unavailable
         self._backend: GraphBackend | None = None
         self._lock = threading.Lock()
 
@@ -285,6 +293,14 @@ class GraphClient:
     async def run(self, cypher: object) -> dict[str, Any]:
         return await asyncio.to_thread(self._timed, self._run, cypher)
 
+    async def fetch(self, statements: Mapping[str, tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+        """Run fixed, parameterized read statements; returns {key: rows} plus duration_ms.
+
+        Every statement still passes validate_read_only() and runs in a READ session; rows are
+        not capped (the statements carry their own LIMIT).
+        """
+        return await asyncio.to_thread(self._timed, self._fetch, statements)
+
     def _timed(self, call: Callable[..., dict[str, Any]], *args: Any) -> dict[str, Any]:
         """Run a call, turning any failure into an error result; always add duration_ms."""
         start = self._clock()
@@ -293,11 +309,14 @@ class GraphClient:
         except GraphQueryRejected as exc:
             result = error_result(str(exc), type(exc).__name__)
         except GraphUnavailableError as exc:
-            result = error_result(UNAVAILABLE_MESSAGE, _cause_name(exc))
+            result = error_result(self._unavailable_message, _cause_name(exc))
         except (AuthError, DriverError) as exc:
-            result = error_result(UNAVAILABLE_MESSAGE, type(exc).__name__)
+            result = error_result(self._unavailable_message, type(exc).__name__)
         except Neo4jError as exc:
-            result = error_result(str(exc), type(exc).__name__)
+            if self._database_not_found_unavailable and exc.code == DATABASE_NOT_FOUND:
+                result = error_result(self._unavailable_message, type(exc).__name__)
+            else:
+                result = error_result(str(exc), type(exc).__name__)
         except Exception as exc:  # e.g. RuntimeError from a closed Neo4jGraph: reconnect next time
             with self._lock:
                 self._backend = None
@@ -317,13 +336,21 @@ class GraphClient:
         )
         return shape_rows(rows, self.settings.max_rows)
 
+    def _fetch(self, statements: Mapping[str, tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+        checked = {key: (validate_read_only(q), p) for key, (q, p) in statements.items()}
+        backend = self._backend_or_connect()
+        return {
+            key: backend.query(cypher, params, session_params={"default_access_mode": READ_ACCESS})
+            for key, (cypher, params) in checked.items()
+        }
+
     def _backend_or_connect(self) -> GraphBackend:
         with self._lock:
             if self._backend is None:
                 try:
                     self._backend = self._connect(self.settings)
                 except Exception as exc:  # any connect failure; retried on next call
-                    raise GraphUnavailableError(UNAVAILABLE_MESSAGE) from exc
+                    raise GraphUnavailableError(self._unavailable_message) from exc
             return self._backend
 
 

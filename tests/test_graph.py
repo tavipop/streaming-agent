@@ -3,9 +3,10 @@ from typing import Any
 
 import pytest
 from neo4j import READ_ACCESS
-from neo4j.exceptions import AuthError, CypherSyntaxError, ServiceUnavailable
+from neo4j.exceptions import AuthError, CypherSyntaxError, Neo4jError, ServiceUnavailable
 
 from graph_fakes import SCHEMA, SETTINGS, Connector, FakeGraph, fake_client
+from reader_fakes import OntologyGraph
 from streaming_agent.integrations import graph
 from streaming_agent.integrations.graph import GraphQueryRejected
 
@@ -359,3 +360,100 @@ async def test_carriage_return_comment_write_never_reaches_the_database() -> Non
     result = await _client(backend, connector).run("MATCH (n) // note\rSET n.a = 1 RETURN n")
     assert result["error_class"] == "GraphQueryRejected"
     assert (backend.calls, connector.calls) == ([], 0)
+
+
+# ---- ITEM-8 additive GraphClient options (retail defaults unchanged) -------------------
+
+
+def _database_not_found() -> Neo4jError:
+    return Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Database.DatabaseNotFound", message="Database does not exist"
+    )
+
+
+async def test_retail_missing_database_is_still_a_query_error() -> None:
+    error = _database_not_found()
+    result = await _client(FakeGraph(error=error)).run("MATCH (c) RETURN c LIMIT 1")
+    assert result == {"error": str(error), "error_class": "ClientError", "duration_ms": 250.0}
+
+
+async def test_missing_database_is_unavailable_when_opted_in() -> None:
+    backend = FakeGraph(error=_database_not_found())
+    client = graph.GraphClient(
+        SETTINGS,
+        connect=Connector(backend),
+        unavailable_message="kb unavailable",
+        database_not_found_unavailable=True,
+    )
+    result = await client.run("MATCH (c) RETURN c LIMIT 1")
+    assert (result["error"], result["error_class"]) == ("kb unavailable", "ClientError")
+
+
+async def test_other_neo4j_errors_stay_query_errors_when_opted_in() -> None:
+    backend = FakeGraph(error=CypherSyntaxError("Invalid input 'RETRN'"))
+    client = graph.GraphClient(
+        SETTINGS, connect=Connector(backend), database_not_found_unavailable=True
+    )
+    result = await client.run("MATCH (c) RETRN c")
+    assert result["error"] == "Invalid input 'RETRN'"
+
+
+async def test_custom_unavailable_message_replaces_graph_message() -> None:
+    backend = FakeGraph()
+    client = graph.GraphClient(
+        SETTINGS, connect=Connector(backend, failures=1), unavailable_message="kb unavailable"
+    )
+    result = await client.schema()
+    assert (result["error"], result["error_class"]) == ("kb unavailable", "ValueError")
+
+
+def test_connect_neo4j_can_skip_the_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, Any] = {}
+
+    class FakeNeo4jGraph:
+        def __init__(self, **kwargs: Any) -> None:
+            captured.update(kwargs)
+
+    monkeypatch.setattr("langchain_neo4j.Neo4jGraph", FakeNeo4jGraph)
+    graph.connect_neo4j(SETTINGS, refresh_schema=False)
+    assert captured["refresh_schema"] is False
+    assert captured["sanitize"] is True
+
+
+async def test_fetch_returns_rows_per_key_from_read_sessions() -> None:
+    backend = OntologyGraph(ontology={}, rows=[{"n": 1}, {"n": 2}, {"n": 3}])
+    result = await _client(backend).fetch(
+        {"a": ("MATCH (n) RETURN n LIMIT $limit", {"limit": 3}), "b": ("RETURN 1 AS n", {})}
+    )
+    assert result == {
+        "a": [{"n": 1}, {"n": 2}, {"n": 3}],
+        "b": [{"n": 1}, {"n": 2}, {"n": 3}],
+        "duration_ms": 250.0,
+    }
+    assert backend.params == [{"limit": 3}, {}]
+    assert backend.calls == [
+        ("MATCH (n) RETURN n LIMIT $limit", {"default_access_mode": READ_ACCESS}),
+        ("RETURN 1 AS n", {"default_access_mode": READ_ACCESS}),
+    ]
+
+
+async def test_fetch_rejects_any_write_statement_before_connecting() -> None:
+    backend = FakeGraph()
+    connector = Connector(backend)
+    result = await _client(backend, connector).fetch(
+        {"ok": ("RETURN 1 AS n", {}), "bad": ("CREATE (n:X)", {})}
+    )
+    assert result["error_class"] == "GraphQueryRejected"
+    assert (backend.calls, connector.calls) == ([], 0)
+
+
+async def test_fetch_reports_unavailable() -> None:
+    backend = FakeGraph()
+    result = await _client(backend, Connector(backend, failures=1)).fetch(
+        {"a": ("RETURN 1 AS n", {})}
+    )
+    assert result == {
+        "error": "graph database unavailable",
+        "error_class": "ValueError",
+        "duration_ms": 250.0,
+    }

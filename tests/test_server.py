@@ -1,13 +1,16 @@
 import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 from claude_agent_sdk import CLIConnectionError
 
+from agent_fakes import BLOCK, FakeClient, RecordingSink, assistant, delta, result, success_turn
 from streaming_agent.config import AgentConfig
+from streaming_agent.core import agent as agent_module
 from streaming_agent.core.sessions import SessionManager
 from streaming_agent.events import (
     AgentEvent,
@@ -16,7 +19,12 @@ from streaming_agent.events import (
     ToolCallFinished,
     TurnFinished,
 )
+from streaming_agent.interfaces import server as server_module
 from streaming_agent.interfaces.server import ChatResponse, create_app
+from streaming_agent.knowledge.extractor import Exchange
+from streaming_agent.knowledge.model import Extraction
+from streaming_agent.knowledge.store import TurnSource, UpsertResult
+from streaming_agent.knowledge.worker import KnowledgeWorker, TurnRecord
 
 Script = Callable[[str], AsyncIterator[AgentEvent]]
 
@@ -361,3 +369,154 @@ async def test_sse_max_turns_keeps_session_usable() -> None:
     second = ChatResponse.model_validate(_parse_sse(r.text)[-1][1])
     assert second.error is False and second.message == "It is 5." and second.stop_reason is None
     assert len(h.agents) == 1 and len(h.manager) == 1
+
+
+# ---- knowledge pipeline wiring (ITEM-7) --------------------------------------------------
+
+
+T0 = datetime(2026, 12, 1, 9, 0, tzinfo=UTC)
+
+
+class PipelineFakes:
+    """Fake extractor + store for a real KnowledgeWorker built by the lifespan."""
+
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.upserts: list[TurnSource] = []
+
+    async def extract(self, exchange: Exchange, **_: Any) -> Extraction:
+        return Extraction()
+
+    async def vocabulary(self, limit: int) -> tuple[list[Any], list[Any]]:
+        return [], []
+
+    async def upsert(self, extraction: Extraction, source: TurnSource) -> UpsertResult:
+        self.upserts.append(source)
+        return UpsertResult()
+
+    async def close(self) -> None:
+        self.events.append("store closed")
+
+
+class ClosingAgent(FakeAgent):
+    def __init__(self, events: list[str]) -> None:
+        super().__init__(happy)
+        self.events = events
+
+    async def __aexit__(self, *exc: Any) -> None:
+        self.events.append("agent closed")
+
+
+@pytest.fixture
+def no_tracing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(server_module, "setup_tracing", lambda: None)
+
+
+@pytest.mark.usefixtures("no_tracing")
+async def test_lifespan_creates_no_worker_when_disabled() -> None:
+    config = AgentConfig()
+    manager = SessionManager(config, agent_factory=lambda c: FakeAgent(happy))
+    app = create_app(config, manager=manager)
+    async with app.router.lifespan_context(app):
+        assert manager.knowledge is None
+    assert manager.knowledge is None
+
+
+@pytest.mark.usefixtures("no_tracing")
+async def test_lifespan_starts_attaches_and_stops_worker_after_sessions() -> None:
+    events: list[str] = []
+    fakes = PipelineFakes(events)
+    config = AgentConfig(knowledge_drain_timeout_s=5.0)
+    worker = KnowledgeWorker(fakes, fakes, vocab_size=1, extract_timeout_s=5.0, queue_size=5)
+    manager = SessionManager(config, agent_factory=lambda c, **kw: ClosingAgent(events))
+    app = create_app(config, manager=manager, knowledge_factory=lambda c: worker)
+    async with app.router.lifespan_context(app):
+        assert manager.knowledge is worker
+        await manager.create()
+        worker.submit(TurnRecord(session_id="s", turn=0, user_text="q", assistant_text="a", ts=T0))
+    assert events == ["agent closed", "store closed"]  # close_all() first, then drain + close
+    assert [s.turn for s in fakes.upserts] == [0]  # queued record drained on shutdown
+    assert manager.knowledge is None
+
+
+class AgentHarness:
+    """REST app over real StreamingAgents (fake SDK client) with a recording knowledge sink."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *turns: list[Any], **cfg: Any) -> None:
+        self.clients: list[FakeClient] = []
+        self.turns = list(turns)
+        monkeypatch.setattr(agent_module, "ClaudeSDKClient", self._client)
+        self.sink = RecordingSink()
+        config = AgentConfig(**cfg)
+        manager = SessionManager(config, knowledge=self.sink)
+        app = create_app(config, manager=manager)
+        self.client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+
+    def _client(self, options: Any) -> FakeClient:
+        client = FakeClient(*self.turns)
+        self.clients.append(client)
+        return client
+
+    async def session(self) -> str:
+        r = await self.client.post("/sessions")
+        assert r.status_code == 201, r.text
+        return str(r.json()["session_id"])
+
+    async def send(self, sid: str, **kw: Any) -> httpx.Response:
+        return await self.client.post(f"/sessions/{sid}/messages", json={"message": "q"}, **kw)
+
+
+async def test_rest_records_use_session_ids_and_turn_indexes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    h = AgentHarness(monkeypatch, success_turn(), success_turn())
+    first, second = await h.session(), await h.session()
+    assert (await h.send(first)).status_code == 200
+    assert (await h.send(first, headers={"Accept": "text/event-stream"})).status_code == 200
+    assert (await h.send(second)).status_code == 200
+    assert [(r.session_id, r.turn) for r in h.sink.records] == [(first, 0), (first, 1), (second, 0)]
+
+
+async def test_rest_response_unchanged_with_knowledge_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = AgentHarness(monkeypatch, success_turn())
+    sid = await h.session()
+    body = _envelope(await h.send(sid))
+    assert body == ChatResponse(
+        session_id=sid, message="Paris is the capital of France.", num_turns=1
+    )
+
+
+async def test_timed_out_turn_submits_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    h = AgentHarness(monkeypatch, [delta("Par"), BLOCK, result()], turn_timeout_s=0)
+    r = await h.send(await h.session())
+    assert r.status_code == 504
+    assert h.sink.records == []
+
+
+async def test_model_error_turn_submits_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    turn = [delta("Par"), assistant("Par", error="rate_limit"), result("Par")]
+    h = AgentHarness(monkeypatch, turn)
+    r = await h.send(await h.session())
+    assert r.status_code == 502
+    assert h.sink.records == []
+
+
+# ---- ITEM-8 AC7: an unavailable knowledge database doesn't fail the turn -----------------
+
+
+async def knowledge_unavailable(prompt: str) -> AsyncIterator[AgentEvent]:
+    yield ToolCallFinished("mcp__agent_tools__knowledge_schema", {})
+    yield TextDelta("The knowledge database is unavailable right now.")
+    yield _done(result="The knowledge database is unavailable right now.")
+
+
+async def test_unavailable_knowledge_tool_still_returns_200_and_keeps_session() -> None:
+    h = Harness(knowledge_unavailable, neo4j_uri="bolt://graph:7687", knowledge_tools_enabled=True)
+    sid = await h.session()
+    r = await h.send(sid, message="Where does Ana work?")
+    assert r.status_code == 200
+    body = _envelope(r)
+    assert body.error is False and body.stop_reason is None
+    assert body.message == "The knowledge database is unavailable right now."
+    assert [t.name for t in body.tool_calls] == ["mcp__agent_tools__knowledge_schema"]
+    assert len(h.manager) == 1

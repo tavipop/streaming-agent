@@ -10,11 +10,12 @@ import uuid
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from streaming_agent.config import AgentConfig
 from streaming_agent.core.agent import StreamingAgent
 from streaming_agent.events import AgentEvent
+from streaming_agent.knowledge.worker import TurnSink
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +35,19 @@ class Agent(Protocol):
     ) -> Any: ...
 
     def send(self, prompt: str) -> AsyncIterator[AgentEvent]: ...
+
+
+class AgentFactory(Protocol):
+    """Builds a session's agent with the knowledge pipeline's session id and sink."""
+
+    def __call__(
+        self,
+        config: AgentConfig,
+        /,
+        *,
+        session_id: str | None = ...,
+        knowledge: TurnSink | None = ...,
+    ) -> Agent: ...
 
 
 class SessionNotFound(KeyError):
@@ -57,10 +71,15 @@ class SessionManager:
         self,
         config: AgentConfig,
         *,
-        agent_factory: Callable[[AgentConfig], Agent] = StreamingAgent,
+        # Called as factory(config) while knowledge is None, else with session_id/knowledge too
+        # (an AgentFactory), so plain factories keep working when the pipeline is off.
+        agent_factory: AgentFactory | Callable[[AgentConfig], Agent] = StreamingAgent,
         clock: Callable[[], float] = time.monotonic,
+        knowledge: TurnSink | None = None,
     ) -> None:
         self.config = config
+        # Knowledge pipeline sink handed to each new agent (None = off).
+        self.knowledge = knowledge
         self._factory = agent_factory
         self._clock = clock
         self._sessions: dict[str, Session] = {}
@@ -73,13 +92,18 @@ class SessionManager:
     async def create(self) -> Session:
         if len(self._sessions) + self._starting >= self.config.max_sessions:
             raise SessionLimitError(f"session limit reached ({self.config.max_sessions})")
+        session_id = uuid.uuid4().hex
         self._starting += 1
         try:
-            agent = self._factory(self.config)
+            if self.knowledge is None:
+                agent = self._factory(self.config)
+            else:
+                factory = cast(AgentFactory, self._factory)
+                agent = factory(self.config, session_id=session_id, knowledge=self.knowledge)
             await agent.__aenter__()
         finally:
             self._starting -= 1
-        session = Session(id=uuid.uuid4().hex, agent=agent, last_used=self._clock())
+        session = Session(id=session_id, agent=agent, last_used=self._clock())
         self._sessions[session.id] = session
         return session
 
