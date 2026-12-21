@@ -499,3 +499,24 @@ async def test_model_error_turn_submits_nothing(monkeypatch: pytest.MonkeyPatch)
     r = await h.send(await h.session())
     assert r.status_code == 502
     assert h.sink.records == []
+
+
+# ---- ITEM-8 AC7: an unavailable knowledge database doesn't fail the turn -----------------
+
+
+async def knowledge_unavailable(prompt: str) -> AsyncIterator[AgentEvent]:
+    yield ToolCallFinished("mcp__agent_tools__knowledge_schema", {})
+    yield TextDelta("The knowledge database is unavailable right now.")
+    yield _done(result="The knowledge database is unavailable right now.")
+
+
+async def test_unavailable_knowledge_tool_still_returns_200_and_keeps_session() -> None:
+    h = Harness(knowledge_unavailable, neo4j_uri="bolt://graph:7687", knowledge_tools_enabled=True)
+    sid = await h.session()
+    r = await h.send(sid, message="Where does Ana work?")
+    assert r.status_code == 200
+    body = _envelope(r)
+    assert body.error is False and body.stop_reason is None
+    assert body.message == "The knowledge database is unavailable right now."
+    assert [t.name for t in body.tool_calls] == ["mcp__agent_tools__knowledge_schema"]
+    assert len(h.manager) == 1

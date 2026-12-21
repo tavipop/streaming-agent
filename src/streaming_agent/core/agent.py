@@ -21,6 +21,7 @@ from streaming_agent.events import (
     to_agent_events,
 )
 from streaming_agent.integrations import graph
+from streaming_agent.knowledge import reader as knowledge_reader
 from streaming_agent.knowledge.worker import TurnRecord, TurnSink
 from streaming_agent.observability.tracing import TurnTracer
 from streaming_agent.tools import registry as tools
@@ -31,6 +32,8 @@ def build_options(config: AgentConfig) -> ClaudeAgentOptions:
     system_prompt = config.system_prompt
     if config.graph_enabled:
         system_prompt += "\n\n" + graph.prompt_guidance(config.graph_max_rows)
+    if config.knowledge_tools_active:
+        system_prompt += "\n\n" + knowledge_reader.prompt_guidance(config.graph_max_rows)
     return ClaudeAgentOptions(
         model=config.model,
         system_prompt=system_prompt,
@@ -64,6 +67,7 @@ class StreamingAgent:
         self._knowledge = knowledge
         self._turns = 0  # 0-based index of the next turn; every send() counts
         self._interrupted = False
+        self._db_namespaces = tools.tool_databases(self.config)
         self._client = ClaudeSDKClient(options=build_options(self.config))
 
     async def __aenter__(self) -> StreamingAgent:
@@ -85,6 +89,7 @@ class StreamingAgent:
             model=self.config.model,
             record_content=self.config.trace_content,
             max_turns=self.config.max_turns,
+            db_namespaces=self._db_namespaces,
         )
         turn_index, self._turns = self._turns, self._turns + 1
         self._interrupted = False

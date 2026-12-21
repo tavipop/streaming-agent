@@ -4,6 +4,7 @@ import pytest
 
 from streaming_agent.config import AgentConfig
 from streaming_agent.core.agent import build_options
+from streaming_agent.knowledge import reader as knowledge_reader
 from streaming_agent.tools import registry as tools
 
 
@@ -334,3 +335,135 @@ def test_invalid_knowledge_pipeline_numbers_are_rejected(
     no_pipeline_env.setenv(var, value)
     with pytest.raises(ValueError, match=rf"{var}.*{value!r}"):
         AgentConfig.from_env()
+
+
+# ---- knowledge read tools (ITEM-8) -----------------------------------------------------
+
+KNOWLEDGE_TOOLS = (
+    "mcp__agent_tools__knowledge_schema",
+    "mcp__agent_tools__knowledge_query",
+)
+
+
+@pytest.fixture
+def no_tools_env(no_pipeline_env: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
+    no_pipeline_env.delenv("AGENT_KNOWLEDGE_TOOLS_ENABLED", raising=False)
+    return no_pipeline_env
+
+
+def test_knowledge_tools_off_by_default(no_tools_env: pytest.MonkeyPatch) -> None:
+    no_tools_env.setenv("NEO4J_URI", "bolt://graph:7687")
+    cfg = AgentConfig.from_env()
+    assert cfg.knowledge_tools_enabled is False
+    assert cfg.knowledge_tools_active is False
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [("1", True), ("TRUE", True), (" on ", True), ("yes", True), ("0", False), ("off", False)],
+)
+def test_knowledge_tools_enabled_values(
+    no_tools_env: pytest.MonkeyPatch, value: str, expected: bool
+) -> None:
+    no_tools_env.setenv("NEO4J_URI", "bolt://graph:7687")
+    no_tools_env.setenv("AGENT_KNOWLEDGE_TOOLS_ENABLED", value)
+    cfg = AgentConfig.from_env()
+    assert cfg.knowledge_tools_enabled is expected
+    assert cfg.knowledge_tools_active is expected
+
+
+@pytest.mark.parametrize("value", ["2", "enabled", "y"])
+def test_invalid_knowledge_tools_enabled_is_rejected(
+    no_tools_env: pytest.MonkeyPatch, value: str
+) -> None:
+    no_tools_env.setenv("AGENT_KNOWLEDGE_TOOLS_ENABLED", value)
+    with pytest.raises(ValueError, match=rf"AGENT_KNOWLEDGE_TOOLS_ENABLED.*{value!r}"):
+        AgentConfig.from_env()
+
+
+def test_knowledge_tools_independent_of_ingest_pipeline(no_tools_env: pytest.MonkeyPatch) -> None:
+    no_tools_env.setenv("NEO4J_URI", "bolt://graph:7687")
+    no_tools_env.setenv("AGENT_KNOWLEDGE_TOOLS_ENABLED", "1")
+    cfg = AgentConfig.from_env()
+    assert (cfg.knowledge_tools_enabled, cfg.knowledge_enabled) == (True, False)
+
+
+def test_ingest_pipeline_independent_of_knowledge_tools(no_tools_env: pytest.MonkeyPatch) -> None:
+    no_tools_env.setenv("NEO4J_URI", "bolt://graph:7687")
+    no_tools_env.setenv("AGENT_KNOWLEDGE_ENABLED", "1")
+    cfg = AgentConfig.from_env()
+    assert (cfg.knowledge_tools_enabled, cfg.knowledge_enabled) == (False, True)
+
+
+@pytest.mark.parametrize("uri", [None, "  "])
+def test_knowledge_tools_without_neo4j_uri_are_off_with_one_warning(
+    no_tools_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, uri: str | None
+) -> None:
+    if uri is not None:
+        no_tools_env.setenv("NEO4J_URI", uri)
+    no_tools_env.setenv("AGENT_KNOWLEDGE_TOOLS_ENABLED", "1")
+    with caplog.at_level(logging.WARNING, logger="streaming_agent.config"):
+        cfg = AgentConfig.from_env()
+    assert cfg.knowledge_tools_enabled is False
+    assert [r.levelno for r in caplog.records] == [logging.WARNING]
+    message = caplog.records[0].getMessage()
+    assert "AGENT_KNOWLEDGE_TOOLS_ENABLED" in message and "NEO4J_URI" in message
+
+
+def test_both_knowledge_flags_without_neo4j_uri_log_one_warning(
+    no_tools_env: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    no_tools_env.setenv("AGENT_KNOWLEDGE_ENABLED", "1")
+    no_tools_env.setenv("AGENT_KNOWLEDGE_TOOLS_ENABLED", "1")
+    with caplog.at_level(logging.WARNING, logger="streaming_agent.config"):
+        cfg = AgentConfig.from_env()
+    assert (cfg.knowledge_enabled, cfg.knowledge_tools_enabled) == (False, False)
+    (record,) = caplog.records
+    message = record.getMessage()
+    assert "AGENT_KNOWLEDGE_ENABLED" in message
+    assert "AGENT_KNOWLEDGE_TOOLS_ENABLED" in message
+    assert "NEO4J_URI" in message
+
+
+def test_knowledge_tools_need_neo4j_uri_even_when_set_directly() -> None:
+    assert AgentConfig(knowledge_tools_enabled=True).knowledge_tools_active is False
+
+
+@pytest.mark.parametrize(
+    "cfg",
+    [
+        AgentConfig(),
+        AgentConfig(neo4j_uri="bolt://graph:7687"),
+        AgentConfig(knowledge_tools_enabled=True),
+    ],
+)
+def test_options_without_knowledge_tools_have_no_tools_or_guidance(cfg: AgentConfig) -> None:
+    opts = build_options(cfg)
+    assert not set(KNOWLEDGE_TOOLS) & set(opts.allowed_tools)
+    assert "knowledge_schema" not in str(opts.system_prompt)
+
+
+def test_options_with_knowledge_tools_add_tools_and_guidance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def no_connect(**kwargs: object) -> None:
+        raise AssertionError("must connect lazily, not while building options")
+
+    monkeypatch.setattr("langchain_neo4j.Neo4jGraph", no_connect)
+    cfg = AgentConfig(
+        neo4j_uri="bolt://graph:7687", graph_max_rows=30, knowledge_tools_enabled=True
+    )
+    opts = build_options(cfg)
+    assert set(KNOWLEDGE_TOOLS) <= set(opts.allowed_tools)
+    assert isinstance(opts.system_prompt, str)
+    assert opts.system_prompt.endswith(knowledge_reader.prompt_guidance(30))
+
+
+def test_options_keep_graph_tools_and_guidance_with_knowledge_tools() -> None:
+    graph_only = build_options(AgentConfig(neo4j_uri="bolt://graph:7687"))
+    both = build_options(AgentConfig(neo4j_uri="bolt://graph:7687", knowledge_tools_enabled=True))
+    assert both.allowed_tools[: len(graph_only.allowed_tools)] == graph_only.allowed_tools
+    assert isinstance(both.system_prompt, str) and isinstance(graph_only.system_prompt, str)
+    assert both.system_prompt == (
+        graph_only.system_prompt + "\n\n" + knowledge_reader.prompt_guidance(50)
+    )

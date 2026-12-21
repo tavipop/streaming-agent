@@ -26,7 +26,8 @@ streaming (`include_partial_messages=True`).
 - `src/streaming_agent/core/agent.py` – `StreamingAgent` wraps `ClaudeSDKClient`; `build_options()` is the single place SDK options are set
 - `src/streaming_agent/events.py` – pure mapping: raw SDK messages → `AgentEvent` (`TextDelta`, `ToolCallStarted`, `ToolCallFinished`, `TurnFinished`)
 - `src/streaming_agent/tools/registry.py` – custom tools (`@tool`) served via an in-process MCP server;
-  `enabled_tools(config)` adds the graph tools `graph_schema` / `graph_query` only when `NEO4J_URI` is set
+  `enabled_tools(config)` adds the graph tools `graph_schema` / `graph_query` only when `NEO4J_URI` is set, then
+  the knowledge read tools `knowledge_schema` / `knowledge_query` only when `AGENT_KNOWLEDGE_TOOLS_ENABLED` is on too
 - `src/streaming_agent/integrations/graph.py` – Neo4j retail-graph RAG (no SDK types): `GraphClient` wraps
   `langchain_neo4j.Neo4jGraph` (lazy connect on first use, one per process, READ session), read-only
   Cypher validation, row capping, system-prompt guidance, span attributes. Settings: `NEO4J_URI`
@@ -62,10 +63,21 @@ streaming (`include_partial_messages=True`).
   warning and off), `AGENT_KNOWLEDGE_QUEUE_SIZE` (default 100, positive int), `AGENT_KNOWLEDGE_EXTRACT_TIMEOUT`
   (default 60 s), `AGENT_KNOWLEDGE_DRAIN_TIMEOUT` (default 10 s, shutdown drain; an in-flight extraction's CLI
   close can extend shutdown by up to ~20 s).
+- `src/streaming_agent/knowledge/reader.py` – knowledge read side (no SDK types): `KnowledgeReader` over its own
+  read-only `GraphClient` (separate from the retail client and from `KnowledgeStore`; never writes; lazy connect,
+  one per process, no APOC schema load). `knowledge_schema` returns the active ontology (classes with
+  superclasses, relation types with domain/range, property keys, fixed `meta_model`) from fixed Cypher via
+  `GraphClient.fetch()`; `knowledge_query` runs ONE validated read-only query (same shape as `graph_query`).
+  Adds system-prompt guidance; a missing database is reported as "knowledge database unavailable".
+  Settings: `AGENT_KNOWLEDGE_TOOLS_ENABLED` (default off; same values as `AGENT_KNOWLEDGE_ENABLED` and independent
+  of it; needs `NEO4J_URI`, else off with one warning shared with `AGENT_KNOWLEDGE_ENABLED`). Reuses
+  `NEO4J_URI` / `NEO4J_USERNAME` / `NEO4J_PASSWORD`, `AGENT_KNOWLEDGE_DATABASE`, `AGENT_GRAPH_MAX_ROWS` /
+  `AGENT_GRAPH_QUERY_TIMEOUT` (query row cap / timeout) and `AGENT_KNOWLEDGE_VOCAB_SIZE` (cap per schema list).
 - `src/streaming_agent/integrations/news.py` – GDELT news search + event-schema validation (no SDK types)
 - `src/streaming_agent/observability/tracing.py` – OpenTelemetry tracing: `TurnTracer` builds turn / `chat` /
   `execute_tool` spans from the SDK message stream; `setup_tracing()` picks the exporter from env
   (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `AGENT_TRACE_CONSOLE=1`); `AGENT_TRACE_CONTENT=1` records content.
+  `graph_*` / `knowledge_*` tool spans get metadata-only DB attributes plus `db.namespace` (their database).
 - `src/streaming_agent/interfaces/cli.py` – terminal REPL; only renders `AgentEvent`s
 - `src/streaming_agent/interfaces/server.py` – FastAPI REST front end:
   `POST /sessions`, `POST /sessions/{id}/messages` (JSON `ChatResponse` envelope with `message`/`error`/

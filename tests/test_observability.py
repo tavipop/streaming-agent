@@ -377,3 +377,126 @@ def test_span_context_matches_turn_span_after_finish(exporter: InMemorySpanExpor
     tracer.finish()
     (turn,) = exporter.get_finished_spans()
     assert tracer.span_context == turn.context
+
+
+# ---- knowledge tools and db.namespace (ITEM-8) ----------------------------------------
+
+KNOWLEDGE_TOOL = "mcp__agent_tools__knowledge_query"
+KNOWLEDGE_SCHEMA_TOOL = "mcp__agent_tools__knowledge_schema"
+KNOWLEDGE_CYPHER = "MATCH (e:Entity {norm_name: 'ana'}) RETURN e.name AS name LIMIT 1"
+NAMESPACES = {
+    "graph_schema": "retail",
+    "graph_query": "retail",
+    "knowledge_schema": "kb",
+    "knowledge_query": "kb",
+}
+
+
+def _db_tracer(
+    exporter: InMemorySpanExporter,
+    *,
+    content: bool = False,
+    namespaces: dict[str, str] | None = None,
+) -> TurnTracer:
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    ticks: Iterator[int] = iter(range(1_000, 1_000_000, 1_000))
+    return TurnTracer(
+        provider.get_tracer("test"),
+        model=MODEL,
+        record_content=content,
+        clock=lambda: next(ticks),
+        db_namespaces=NAMESPACES if namespaces is None else namespaces,
+    )
+
+
+def _tool_messages(
+    name: str, tool_input: dict[str, Any], result: dict[str, Any], is_error: bool = False
+) -> list[Any]:
+    tool_use = ToolUseBlock(id="k1", name=name, input=tool_input)
+    return [
+        AssistantMessage(content=[tool_use], model=MODEL),
+        UserMessage(
+            content=[
+                ToolResultBlock(
+                    tool_use_id="k1",
+                    content=[{"type": "text", "text": json.dumps(result)}],
+                    is_error=is_error,
+                )
+            ]
+        ),
+    ]
+
+
+def _knowledge_query(result: dict[str, Any], is_error: bool = False) -> list[Any]:
+    return _tool_messages(KNOWLEDGE_TOOL, {"cypher": KNOWLEDGE_CYPHER}, result, is_error)
+
+
+def test_knowledge_query_span_has_metadata_and_namespace(exporter: InMemorySpanExporter) -> None:
+    result = {**graph.shape_rows([{"name": "Ana Pop"}], 50), "duration_ms": 4.5}
+    _run(_db_tracer(exporter), _knowledge_query(result))
+    (span,) = _by_name(exporter)[f"execute_tool {KNOWLEDGE_TOOL}"]
+    attrs = span.attributes or {}
+    assert attrs["db.system.name"] == "neo4j"
+    assert attrs["db.namespace"] == "kb"
+    assert attrs["db.response.returned_rows"] == 1
+    assert attrs["agent.graph.duration_ms"] == 4.5
+
+
+def test_knowledge_query_span_has_error_class(exporter: InMemorySpanExporter) -> None:
+    result = {**graph.error_result("knowledge database unavailable", "AuthError"), "duration_ms": 1}
+    _run(_db_tracer(exporter), _knowledge_query(result, is_error=True))
+    (span,) = _by_name(exporter)[f"execute_tool {KNOWLEDGE_TOOL}"]
+    assert (span.attributes or {})["error.type"] == "AuthError"
+    assert span.status.status_code == StatusCode.ERROR
+
+
+def test_knowledge_schema_span_has_namespace_but_no_schema(exporter: InMemorySpanExporter) -> None:
+    result = {"classes": [{"name": "Person"}], "duration_ms": 2.0}
+    _run(_db_tracer(exporter), _tool_messages(KNOWLEDGE_SCHEMA_TOOL, {}, result))
+    (span,) = _by_name(exporter)[f"execute_tool {KNOWLEDGE_SCHEMA_TOOL}"]
+    attrs = span.attributes or {}
+    assert (attrs["db.namespace"], attrs["agent.graph.duration_ms"]) == ("kb", 2.0)
+    assert "Person" not in json.dumps(dict(attrs))
+
+
+def test_knowledge_rows_and_cypher_not_recorded_by_default(
+    exporter: InMemorySpanExporter,
+) -> None:
+    result = {**graph.shape_rows([{"name": "Ana Pop"}], 50), "duration_ms": 1.0}
+    _run(_db_tracer(exporter), _knowledge_query(result))
+    for span in exporter.get_finished_spans():
+        recorded = json.dumps(dict(span.attributes or {}))
+        assert "Ana Pop" not in recorded
+        assert "norm_name" not in recorded
+
+
+def test_knowledge_rows_and_cypher_recorded_when_enabled(exporter: InMemorySpanExporter) -> None:
+    result = {**graph.shape_rows([{"name": "Ana Pop"}], 50), "duration_ms": 1.0}
+    _run(_db_tracer(exporter, content=True), _knowledge_query(result))
+    (span,) = _by_name(exporter)[f"execute_tool {KNOWLEDGE_TOOL}"]
+    attrs = span.attributes or {}
+    assert json.loads(str(attrs["input.value"])) == {"cypher": KNOWLEDGE_CYPHER}
+    assert "Ana Pop" in str(attrs["output.value"])
+
+
+def test_graph_span_gets_retail_namespace(exporter: InMemorySpanExporter) -> None:
+    result = {**graph.shape_rows([{"email": "ana@example.com"}], 50), "duration_ms": 1.0}
+    _run(_db_tracer(exporter), _graph_messages(result))
+    (span,) = _by_name(exporter)[f"execute_tool {GRAPH_TOOL}"]
+    assert (span.attributes or {})["db.namespace"] == "retail"
+
+
+def test_no_namespace_without_mapping(exporter: InMemorySpanExporter) -> None:
+    result = {**graph.shape_rows([], 50), "duration_ms": 1.0}
+    _run(_db_tracer(exporter, namespaces={}), _knowledge_query(result))
+    (span,) = _by_name(exporter)[f"execute_tool {KNOWLEDGE_TOOL}"]
+    attrs = span.attributes or {}
+    assert "db.namespace" not in attrs
+    assert attrs["db.system.name"] == "neo4j"
+
+
+def test_non_db_tool_gets_no_namespace(exporter: InMemorySpanExporter) -> None:
+    _run(_db_tracer(exporter), _turn_messages())
+    (span,) = _by_name(exporter)["execute_tool mcp__agent_tools__add"]
+    assert "db.namespace" not in (span.attributes or {})

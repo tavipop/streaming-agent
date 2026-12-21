@@ -5,7 +5,13 @@ from collections.abc import AsyncGenerator
 from typing import Any
 
 import pytest
-from claude_agent_sdk import CLIConnectionError
+from claude_agent_sdk import (
+    AssistantMessage,
+    CLIConnectionError,
+    ToolResultBlock,
+    ToolUseBlock,
+    UserMessage,
+)
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -258,3 +264,45 @@ def test_knowledge_sink_does_not_change_sdk_options(monkeypatch: pytest.MonkeyPa
     assert seen[0].allowed_tools == expected.allowed_tools
     assert seen[0].max_turns == expected.max_turns
     assert seen[0].include_partial_messages and seen[0].setting_sources == []
+
+
+# ---- ITEM-8: database tool spans carry db.namespace --------------------------------------
+
+
+async def test_send_records_database_namespace_on_tool_spans(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(trace, "get_tracer", lambda name: provider.get_tracer(name))
+    use = ToolUseBlock(id="k1", name="mcp__agent_tools__knowledge_query", input={"cypher": "x"})
+    turn = [
+        AssistantMessage(content=[use], model="claude-sonnet-5-5"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="k1", content='{"row_count": 0}')]),
+        *success_turn(),
+    ]
+    client = FakeClient(turn)
+    monkeypatch.setattr(agent_module, "ClaudeSDKClient", lambda options: client)
+    config = AgentConfig(
+        neo4j_uri="bolt://graph:7687", knowledge_tools_enabled=True, knowledge_database="kb"
+    )
+    await _send(StreamingAgent(config, session_id="s"))
+    (span,) = [s for s in exporter.get_finished_spans() if s.name.startswith("execute_tool")]
+    assert (span.attributes or {})["db.namespace"] == "kb"
+
+
+async def test_knowledge_tool_error_does_not_fail_the_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    use = ToolUseBlock(id="k1", name="mcp__agent_tools__knowledge_schema", input={})
+    error = '{"error": "knowledge database unavailable", "error_class": "ServiceUnavailable"}'
+    turn = [
+        AssistantMessage(content=[use], model="claude-sonnet-5-5"),
+        UserMessage(content=[ToolResultBlock(tool_use_id="k1", content=error, is_error=True)]),
+        *success_turn("The knowledge database is unavailable."),
+    ]
+    agent, _ = _agent(monkeypatch, turn)
+    events = await _send(agent)
+    final = events[-1]
+    assert isinstance(final, TurnFinished)
+    assert final.is_error is False
+    assert final.result == "The knowledge database is unavailable."

@@ -64,10 +64,17 @@ class AgentConfig:
     knowledge_queue_size: int = 100
     knowledge_extract_timeout_s: float = 60.0
     knowledge_drain_timeout_s: float = 10.0
+    # Knowledge read tools (knowledge/reader.py): knowledge_schema / knowledge_query plus prompt
+    # guidance. Independent of the ingest pipeline; only active when NEO4J_URI is set too.
+    knowledge_tools_enabled: bool = False
 
     @property
     def graph_enabled(self) -> bool:
         return self.neo4j_uri is not None
+
+    @property
+    def knowledge_tools_active(self) -> bool:
+        return self.knowledge_tools_enabled and self.neo4j_uri is not None
 
     @classmethod
     def from_env(cls) -> AgentConfig:
@@ -79,9 +86,21 @@ class AgentConfig:
             raise ValueError(f"AGENT_PERMISSION_MODE must be one of {valid}, got {mode!r}")
         neo4j_uri = os.getenv("NEO4J_URI", "").strip() or None
         knowledge_enabled = _bool("AGENT_KNOWLEDGE_ENABLED", defaults.knowledge_enabled)
-        if knowledge_enabled and neo4j_uri is None:
-            log.warning("AGENT_KNOWLEDGE_ENABLED is set but NEO4J_URI is not: knowledge stays off")
-            knowledge_enabled = False
+        knowledge_tools_enabled = _bool(
+            "AGENT_KNOWLEDGE_TOOLS_ENABLED", defaults.knowledge_tools_enabled
+        )
+        if neo4j_uri is None:
+            flags = [
+                name
+                for name, on in (
+                    ("AGENT_KNOWLEDGE_ENABLED", knowledge_enabled),
+                    ("AGENT_KNOWLEDGE_TOOLS_ENABLED", knowledge_tools_enabled),
+                )
+                if on
+            ]
+            if flags:
+                log.warning("%s set but NEO4J_URI is not: knowledge stays off", " and ".join(flags))
+            knowledge_enabled = knowledge_tools_enabled = False
         return cls(
             model=os.getenv("AGENT_MODEL", defaults.model),
             system_prompt=os.getenv("AGENT_SYSTEM_PROMPT", defaults.system_prompt),
@@ -113,6 +132,7 @@ class AgentConfig:
                 "AGENT_KNOWLEDGE_VOCAB_SIZE", defaults.knowledge_vocab_size
             ),
             knowledge_enabled=knowledge_enabled,
+            knowledge_tools_enabled=knowledge_tools_enabled,
             knowledge_queue_size=_positive_int(
                 "AGENT_KNOWLEDGE_QUEUE_SIZE", defaults.knowledge_queue_size
             ),

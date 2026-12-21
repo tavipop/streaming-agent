@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import os
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -40,6 +40,7 @@ from opentelemetry.trace import INVALID_SPAN_CONTEXT, Span, SpanContext, Status,
 
 from streaming_agent.events import is_max_turns
 from streaming_agent.integrations import graph
+from streaming_agent.knowledge import reader as knowledge_reader
 
 CONTENT_LIMIT = 4000
 _ENDPOINT_VARS = ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "OTEL_EXPORTER_OTLP_ENDPOINT")
@@ -97,8 +98,11 @@ class TurnTracer:
         record_content: bool = False,
         max_turns: int | None = None,
         clock: Callable[[], int] = time.time_ns,
+        db_namespaces: Mapping[str, str] | None = None,
     ) -> None:
         self._tracer = tracer
+        # Short tool name -> database name, recorded as db.namespace on that tool's spans.
+        self._db_namespaces = dict(db_namespaces or {})
         self._model = model
         self._record_content = record_content
         self._max_turns = max_turns
@@ -239,9 +243,13 @@ class TurnTracer:
         name = self._tool_names.pop(block.tool_use_id, "")
         if span is None:
             return
-        if name.rpartition("__")[2] in graph.TOOL_NAMES:
+        short = name.rpartition("__")[2]
+        if short in graph.TOOL_NAMES or short in knowledge_reader.TOOL_NAMES:
             # Metadata only (row count, duration, error class); rows go in output.value below.
             span.set_attributes(graph.result_attributes(block.content))
+        namespace = self._db_namespaces.get(short)
+        if namespace:
+            span.set_attribute("db.namespace", namespace)
         if block.is_error:
             span.set_status(Status(StatusCode.ERROR, "tool returned an error"))
         if self._record_content and block.content is not None:
