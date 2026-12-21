@@ -17,6 +17,7 @@ from streaming_agent.events import (
     ToolCallStarted,
     TurnFinished,
 )
+from streaming_agent.knowledge.worker import build_worker
 from streaming_agent.observability.tracing import setup_tracing, tracing_target
 
 DIM, RESET = "\033[2m", "\033[0m"
@@ -45,18 +46,25 @@ def render(event: AgentEvent) -> None:
 async def repl() -> None:
     config = AgentConfig.from_env()
     print(f"Streaming agent · model={config.model} · Ctrl-D to quit\n")
-    async with StreamingAgent(config) as agent:
-        while True:
-            try:
-                prompt = await asyncio.to_thread(input, "you> ")
-            except EOFError:
-                print()
-                return
-            if not prompt.strip():
-                continue
-            sys.stdout.write("agent> ")
-            async for event in agent.send(prompt):
-                render(event)
+    worker = build_worker(config)
+    if worker is not None:
+        worker.start()
+    try:
+        async with StreamingAgent(config, knowledge=worker) as agent:
+            while True:
+                try:
+                    prompt = await asyncio.to_thread(input, "you> ")
+                except EOFError:
+                    print()
+                    return
+                if not prompt.strip():
+                    continue
+                sys.stdout.write("agent> ")
+                async for event in agent.send(prompt):
+                    render(event)
+    finally:
+        if worker is not None:
+            await worker.stop(config.knowledge_drain_timeout_s)  # drain pending extractions
 
 
 def main() -> None:

@@ -7,6 +7,8 @@ any failure raises `KnowledgeExtractionError`, never partial or unvalidated data
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -21,6 +23,8 @@ from streaming_agent.knowledge.model import (
     VocabularyEntry,
     validate_extraction,
 )
+
+log = logging.getLogger(__name__)
 
 DEFAULT_MAX_ITEMS = 50
 
@@ -133,20 +137,21 @@ class KnowledgeExtractor:
         *,
         classes: Sequence[VocabularyEntry] = (),
         relation_types: Sequence[VocabularyEntry] = (),
+        timeout_s: float | None = None,
     ) -> Extraction:
-        """Raises `KnowledgeExtractionError` on any failure. Empty exchanges skip the SDK call."""
+        """Raises `KnowledgeExtractionError` on any failure, `TimeoutError` when no result
+        arrives within `timeout_s`. Empty exchanges skip the SDK call."""
         if exchange.is_empty:
             return Extraction()
         prompt = build_prompt(exchange, classes, relation_types)
-        result: ResultMessage | None = None
+        run = _QueryRun(self._query(prompt=prompt, options=self._options))
         try:
-            # Consume the whole stream so the CLI process finishes cleanly.
-            async for message in self._query(prompt=prompt, options=self._options):
-                if isinstance(message, ResultMessage):
-                    result = message
+            result = await run.result(timeout_s)
+        except _DeadlineExceeded:
+            raise TimeoutError(f"extraction call timed out after {timeout_s:g}s") from None
         except Exception as exc:
             raise KnowledgeExtractionError(
-                f"extraction call failed: {type(exc).__name__}{_result_details(result)}"
+                f"extraction call failed: {type(exc).__name__}{_result_details(run.received)}"
             ) from exc
         if result is None:
             raise KnowledgeExtractionError("extraction call returned no result")
@@ -160,6 +165,85 @@ class KnowledgeExtractor:
         return validate_extraction(
             output, min_confidence=self._min_confidence, max_items=self._max_items
         )
+
+
+class _DeadlineExceeded(Exception):
+    """No ResultMessage within the timeout (kept apart from a TimeoutError raised by the SDK)."""
+
+
+class _QueryRun:
+    """Reads one `query()` stream in its own task, so the SDK's close() never sees a raw cancel.
+
+    The SDK closes the CLI process (stdin EOF, then terminate/kill escalation) in the stream's
+    `finally`. A raw asyncio cancellation landing during that close skips the escalation and can
+    orphan the CLI process. So only the wait for the `ResultMessage` can be cut short (timeout, or
+    the caller being cancelled): the reader task is then cancelled once, while it is still waiting
+    for a message. Closing always runs to completion in the reader task, and the caller waits for
+    it (bounded by the SDK) even when the caller itself is cancelled.
+    """
+
+    def __init__(self, stream: AsyncIterator[Any]) -> None:
+        self._stream = stream
+        self._reading = True
+        self.received: ResultMessage | None = None
+
+    async def result(self, timeout_s: float | None) -> ResultMessage | None:
+        reader = asyncio.get_running_loop().create_task(self._read())
+        try:
+            done, _ = await asyncio.wait({reader}, timeout=timeout_s)
+        except asyncio.CancelledError:
+            self._stop(reader)
+            try:
+                await _finish(reader)
+            finally:
+                _discard_outcome(reader)
+            raise
+        if not done and self._stop(reader):
+            await _finish(reader)
+            _discard_outcome(reader)
+            raise _DeadlineExceeded
+        await _finish(reader)  # already done, or only closing: let the close complete
+        return reader.result()
+
+    def _stop(self, reader: asyncio.Task[ResultMessage | None]) -> bool:
+        """Cancel the reader if it is still waiting for messages; True if it was."""
+        if self._reading:
+            reader.cancel()
+            return True
+        return False
+
+    async def _read(self) -> ResultMessage | None:
+        try:
+            async for message in self._stream:
+                if isinstance(message, ResultMessage):
+                    self.received = message
+                    return message
+            return None
+        finally:
+            self._reading = False  # from here on the reader is never cancelled
+            aclose = getattr(self._stream, "aclose", None)
+            if aclose is not None:
+                await aclose()
+
+
+def _discard_outcome(reader: asyncio.Task[Any]) -> None:
+    """Read an abandoned reader's exception, so asyncio never logs it with its traceback and
+    message ("Task exception was never retrieved"); log its class only."""
+    error = None if reader.cancelled() else reader.exception()
+    if error is not None:
+        log.warning("extraction stream failed while closing (%s)", type(error).__name__)
+
+
+async def _finish(task: asyncio.Task[Any]) -> None:
+    """Wait until `task` ends, even if cancelled meanwhile (the cancellation is re-raised after)."""
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 def _result_details(result: ResultMessage | None) -> str:

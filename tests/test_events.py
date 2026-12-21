@@ -1,6 +1,7 @@
 from collections.abc import AsyncIterator
 from typing import Any
 
+import pytest
 from claude_agent_sdk import AssistantMessage, ResultMessage, StreamEvent, TextBlock, ToolUseBlock
 
 from streaming_agent.events import (
@@ -9,6 +10,7 @@ from streaming_agent.events import (
     ToolCallFinished,
     ToolCallStarted,
     TurnFinished,
+    final_text,
     from_stream_event,
     to_agent_events,
 )
@@ -127,3 +129,54 @@ async def test_normal_completion_is_not_flagged_as_max_turns() -> None:
 async def test_other_errors_are_not_flagged_as_max_turns() -> None:
     event = await _finished(_result("error_during_execution", is_error=True))
     assert event.max_turns_reached is False
+
+
+def _turn_result(**kw: Any) -> ResultMessage:
+    args: dict[str, Any] = {
+        "subtype": "success",
+        "duration_ms": 1,
+        "duration_api_ms": 1,
+        "is_error": False,
+        "num_turns": 1,
+        "session_id": "s",
+    }
+    return ResultMessage(**(args | kw))
+
+
+async def _finished_from(msg: ResultMessage) -> TurnFinished:
+    async def stream() -> AsyncIterator[Any]:
+        yield msg
+
+    (event,) = [e async for e in to_agent_events(stream())]
+    assert isinstance(event, TurnFinished)
+    return event
+
+
+@pytest.mark.parametrize("reason", ["aborted_streaming", "aborted_tools"])
+async def test_interrupted_terminal_reason_is_flagged(reason: str) -> None:
+    assert (await _finished_from(_turn_result(terminal_reason=reason))).interrupted
+
+
+@pytest.mark.parametrize("reason", [None, "completed", "max_turns"])
+async def test_other_terminal_reasons_are_not_interrupted(reason: str | None) -> None:
+    assert not (await _finished_from(_turn_result(terminal_reason=reason))).interrupted
+
+
+def _done(result: str | None) -> TurnFinished:
+    return TurnFinished(is_error=False, num_turns=1, cost_usd=None, session_id="s", result=result)
+
+
+def test_final_text_prefers_result() -> None:
+    assert final_text(_done("Paris."), ["Let me check. ", "Paris."]) == "Paris."
+
+
+def test_final_text_falls_back_to_deltas() -> None:
+    assert final_text(_done(None), ["Hel", "lo"]) == "Hello"
+
+
+def test_final_text_without_turn_finished_joins_deltas() -> None:
+    assert final_text(None, ["a", "b"]) == "ab"
+
+
+def test_final_text_keeps_empty_result() -> None:
+    assert final_text(_done(""), ["ignored"]) == ""

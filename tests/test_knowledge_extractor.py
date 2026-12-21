@@ -1,4 +1,6 @@
 import asyncio
+import gc
+import logging
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -12,6 +14,7 @@ from claude_agent_sdk import (
     TextBlock,
 )
 
+from query_fakes import FailingCloseQuery, SlowCloseQuery, StalledQuery, ok_result
 from streaming_agent.config import AgentConfig
 from streaming_agent.knowledge.extractor import (
     Exchange,
@@ -269,3 +272,111 @@ async def test_one_side_empty_still_calls_sdk(user: str, assistant: str) -> None
     fake = FakeQuery(_result(RAW))
     await _extractor(fake).extract(Exchange(user, assistant))
     assert len(fake.calls) == 1
+
+
+# --- ITEM-7: timeout never cuts the SDK's process close -----------------------------------
+
+
+async def test_timeout_raises_timeout_error_and_closes_stream() -> None:
+    fake = StalledQuery(AssistantMessage(content=[TextBlock("thinking")], model="m"))
+    extractor = KnowledgeExtractor(AgentConfig(), query=fake)
+    with pytest.raises(TimeoutError, match="timed out after 0s"):
+        await extractor.extract(EXCHANGE, timeout_s=0)
+    assert fake.started.is_set()
+    assert fake.closed
+
+
+async def test_reading_stops_at_result_message_and_closes_stream() -> None:
+    fake = SlowCloseQuery(ok_result(), AssistantMessage(content=[TextBlock("late")], model="m"))
+    fake.release.set()
+    extraction = await KnowledgeExtractor(AgentConfig(), query=fake).extract(EXCHANGE)
+    assert [e.name for e in extraction.entities] == ["Paris"]
+    assert fake.closed and not fake.after_result_read
+
+
+async def test_close_after_result_is_not_cut_by_timeout() -> None:
+    fake = SlowCloseQuery(ok_result())
+    extractor = KnowledgeExtractor(AgentConfig(), query=fake)
+    task = asyncio.create_task(extractor.extract(EXCHANGE, timeout_s=0))
+    await fake.closing.wait()
+    await asyncio.sleep(0)  # let the 0 s deadline pass while the close is pending
+    assert not task.done()
+    fake.release.set()
+    extraction = await task
+    assert fake.closed
+    assert [e.name for e in extraction.entities] == ["Paris"]
+
+
+async def test_caller_cancel_waits_for_close_then_propagates() -> None:
+    fake = SlowCloseQuery(ok_result())
+    extractor = KnowledgeExtractor(AgentConfig(), query=fake)
+    task = asyncio.create_task(extractor.extract(EXCHANGE))
+    await fake.closing.wait()
+    task.cancel()
+    await asyncio.sleep(0)
+    assert not task.done()  # the cancellation waits for the close instead of interrupting it
+    fake.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.closed
+
+
+async def test_caller_cancel_while_waiting_stops_reading_and_closes() -> None:
+    fake = StalledQuery()
+    task = asyncio.create_task(KnowledgeExtractor(AgentConfig(), query=fake).extract(EXCHANGE))
+    await fake.started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.closed
+
+
+async def test_sdk_timeout_error_is_wrapped_not_reported_as_deadline() -> None:
+    fake = FakeQuery(error=TimeoutError("sdk control request timed out"))
+    with pytest.raises(KnowledgeExtractionError, match="TimeoutError"):
+        await _extractor(fake).extract(EXCHANGE, timeout_s=60)
+
+
+async def test_repeated_cancel_still_waits_for_close() -> None:
+    fake = SlowCloseQuery(ok_result())
+    task = asyncio.create_task(KnowledgeExtractor(AgentConfig(), query=fake).extract(EXCHANGE))
+    await fake.closing.wait()
+    for _ in range(3):  # e.g. a second Ctrl-C, or loop shutdown cancelling again
+        task.cancel()
+        await asyncio.sleep(0)
+    assert not task.done()
+    fake.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert fake.closed
+
+
+def _assert_close_error_retrieved_and_logged_by_class(caplog: pytest.LogCaptureFixture) -> None:
+    gc.collect()  # an unretrieved task exception would be logged by asyncio here
+    assert "never retrieved" not in caplog.text
+    assert "SECRET" not in caplog.text
+    assert "extraction stream failed while closing (RuntimeError)" in caplog.text
+
+
+async def test_close_error_after_timeout_is_retrieved_and_logged_by_class(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FailingCloseQuery()
+    with caplog.at_level(logging.WARNING), pytest.raises(TimeoutError):
+        await KnowledgeExtractor(AgentConfig(), query=fake).extract(EXCHANGE, timeout_s=0)
+    assert fake.started.is_set()
+    _assert_close_error_retrieved_and_logged_by_class(caplog)
+
+
+async def test_close_error_after_caller_cancel_is_retrieved_and_logged_by_class(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fake = FailingCloseQuery()
+    with caplog.at_level(logging.WARNING):
+        task = asyncio.create_task(KnowledgeExtractor(AgentConfig(), query=fake).extract(EXCHANGE))
+        await fake.started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        del task
+        _assert_close_error_retrieved_and_logged_by_class(caplog)

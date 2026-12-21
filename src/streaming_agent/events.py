@@ -6,7 +6,7 @@ messages, and lets any front end (CLI, web socket, TUI) consume the same events.
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from dataclasses import dataclass
 from typing import Any
 
@@ -38,6 +38,7 @@ class TurnFinished:
     result: str | None = None  # final answer text (ResultMessage.result)
     error_detail: str | None = None  # why the turn failed, when is_error
     max_turns_reached: bool = False  # the agent loop hit AgentConfig.max_turns
+    interrupted: bool = False  # the turn was cancelled via interrupt() (internal, not on the wire)
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,8 @@ class LlmError:
 
 
 AgentEvent = TextDelta | ToolCallStarted | ToolCallFinished | TurnFinished | LlmError
+
+_INTERRUPTED_REASONS = frozenset({"aborted_streaming", "aborted_tools"})
 
 
 def from_stream_event(raw: dict[str, Any]) -> AgentEvent | None:
@@ -87,12 +90,20 @@ async def to_agent_events(messages: AsyncIterator[Any]) -> AsyncIterator[AgentEv
                 result=msg.result,
                 error_detail=_error_detail(msg) if msg.is_error else None,
                 max_turns_reached=is_max_turns(msg),
+                interrupted=msg.terminal_reason in _INTERRUPTED_REASONS,
             )
 
 
 def is_max_turns(msg: ResultMessage) -> bool:
     """True when the turn stopped because the agent loop reached its max_turns limit."""
     return msg.subtype == "error_max_turns" or msg.terminal_reason == "max_turns"
+
+
+def final_text(finished: TurnFinished | None, deltas: Iterable[str]) -> str:
+    """The assistant's answer for a turn: the result text, else the streamed text deltas."""
+    if finished is not None and finished.result is not None:
+        return finished.result
+    return "".join(deltas)
 
 
 def _error_detail(msg: ResultMessage) -> str:

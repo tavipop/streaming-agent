@@ -38,18 +38,30 @@ streaming (`include_partial_messages=True`).
   items, never raises on model output)
 - `src/streaming_agent/knowledge/extractor.py` – `KnowledgeExtractor`: one separate structured-output
   `claude_agent_sdk.query()` call per user/assistant exchange (own `extraction_options()`: no tools, `max_turns=1`,
-  `setting_sources=[]`; `query` injected for tests), raises `KnowledgeExtractionError`. Not wired into the agent,
-  CLI or REST yet. Settings: `AGENT_KNOWLEDGE_MODEL` (default `claude-haiku-5-5`),
-  `AGENT_KNOWLEDGE_MIN_CONFIDENCE` (default `0.6`, float in [0, 1]; lower-confidence relations are dropped).
+  `setting_sources=[]`; `query` injected for tests), raises `KnowledgeExtractionError` (`TimeoutError` past
+  `timeout_s`). Reads up to the `ResultMessage` in a separate task, so the SDK's CLI close always completes and is
+  never cut by the timeout or a cancel. Driven by `knowledge/worker.py`. Settings: `AGENT_KNOWLEDGE_MODEL`
+  (default `claude-haiku-5-5`), `AGENT_KNOWLEDGE_MIN_CONFIDENCE` (default `0.6`, float in [0, 1];
+  lower-confidence relations are dropped).
 - `src/streaming_agent/knowledge/store.py` – `KnowledgeStore`: persists an `Extraction` into a write-enabled Neo4j
   database as ontology (`Class`, `RelationType`, `PropertyKey`, `SUBCLASS_OF`) plus facts (`Entity`, `INSTANCE_OF`,
   native typed relations via `apoc.merge.relationship`, `POSSIBLY_SAME_AS`, `Source`-`MENTIONS` provenance).
   No SDK types; lazy driver (injected for tests), thread offload, idempotent `ensure_schema()`, one write
   transaction per `upsert()`, `vocabulary(limit)` for the extractor; raises `KnowledgeStoreError`. Entity
-  properties are stored as `prop_<key>`. Not wired into the agent, CLI or REST yet. Reuses `NEO4J_URI` /
+  properties are stored as `prop_<key>`. Written by `knowledge/worker.py`. Reuses `NEO4J_URI` /
   `NEO4J_USERNAME` / `NEO4J_PASSWORD` and `AGENT_GRAPH_QUERY_TIMEOUT`; needs APOC and an existing database.
   Settings: `AGENT_KNOWLEDGE_DATABASE` (default `knowledge`), `AGENT_KNOWLEDGE_VOCAB_SIZE` (default `100`,
   positive int).
+- `src/streaming_agent/knowledge/worker.py` – knowledge pipeline: `KnowledgeWorker` (one per process, bounded queue
+  dropping the oldest record, one consumer so upserts are serialized) turns each successful turn's `TurnRecord`
+  into vocabulary → extract (with timeout) → upsert, in the background. Failures are logged (class + `str(err)` only)
+  and traced as root `knowledge.ingest` spans linked to the turn; they never reach the user's turn.
+  `StreamingAgent(knowledge=..., session_id=...)` submits records; `SessionManager` passes its session id; the CLI
+  starts/drains the worker in `repl()`, REST in the FastAPI lifespan. `build_worker(config)` returns None when off.
+  Settings: `AGENT_KNOWLEDGE_ENABLED` (default off; `1/0/true/false/yes/no/on/off`; needs `NEO4J_URI`, else one
+  warning and off), `AGENT_KNOWLEDGE_QUEUE_SIZE` (default 100, positive int), `AGENT_KNOWLEDGE_EXTRACT_TIMEOUT`
+  (default 60 s), `AGENT_KNOWLEDGE_DRAIN_TIMEOUT` (default 10 s, shutdown drain; an in-flight extraction's CLI
+  close can extend shutdown by up to ~20 s).
 - `src/streaming_agent/integrations/news.py` – GDELT news search + event-schema validation (no SDK types)
 - `src/streaming_agent/observability/tracing.py` – OpenTelemetry tracing: `TurnTracer` builds turn / `chat` /
   `execute_tool` spans from the SDK message stream; `setup_tracing()` picks the exporter from env

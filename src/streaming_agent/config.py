@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 from dataclasses import dataclass, field
@@ -9,6 +10,11 @@ from typing import cast, get_args
 
 from claude_agent_sdk import PermissionMode
 from dotenv import load_dotenv
+
+log = logging.getLogger(__name__)
+
+_TRUE = frozenset({"1", "true", "yes", "on"})
+_FALSE = frozenset({"0", "false", "no", "off"})
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a helpful, concise assistant. Use the tools available to you when they help "
@@ -52,6 +58,12 @@ class AgentConfig:
     # the number of classes / relation types offered to the extractor as vocabulary.
     knowledge_database: str = "knowledge"
     knowledge_vocab_size: int = 100
+    # Knowledge pipeline (knowledge/worker.py): background extraction of every successful turn.
+    # Only on when enabled and NEO4J_URI is set; drain timeout applies on shutdown.
+    knowledge_enabled: bool = False
+    knowledge_queue_size: int = 100
+    knowledge_extract_timeout_s: float = 60.0
+    knowledge_drain_timeout_s: float = 10.0
 
     @property
     def graph_enabled(self) -> bool:
@@ -65,6 +77,11 @@ class AgentConfig:
         valid = get_args(PermissionMode)
         if mode not in valid:
             raise ValueError(f"AGENT_PERMISSION_MODE must be one of {valid}, got {mode!r}")
+        neo4j_uri = os.getenv("NEO4J_URI", "").strip() or None
+        knowledge_enabled = _bool("AGENT_KNOWLEDGE_ENABLED", defaults.knowledge_enabled)
+        if knowledge_enabled and neo4j_uri is None:
+            log.warning("AGENT_KNOWLEDGE_ENABLED is set but NEO4J_URI is not: knowledge stays off")
+            knowledge_enabled = False
         return cls(
             model=os.getenv("AGENT_MODEL", defaults.model),
             system_prompt=os.getenv("AGENT_SYSTEM_PROMPT", defaults.system_prompt),
@@ -77,7 +94,7 @@ class AgentConfig:
             api_keys=frozenset(
                 k.strip() for k in os.getenv("AGENT_API_KEYS", "").split(",") if k.strip()
             ),
-            neo4j_uri=os.getenv("NEO4J_URI", "").strip() or None,
+            neo4j_uri=neo4j_uri,
             neo4j_username=os.getenv("NEO4J_USERNAME", defaults.neo4j_username),
             neo4j_password=os.getenv("NEO4J_PASSWORD", defaults.neo4j_password),
             neo4j_database=os.getenv("NEO4J_DATABASE", defaults.neo4j_database),
@@ -95,7 +112,29 @@ class AgentConfig:
             knowledge_vocab_size=_positive_int(
                 "AGENT_KNOWLEDGE_VOCAB_SIZE", defaults.knowledge_vocab_size
             ),
+            knowledge_enabled=knowledge_enabled,
+            knowledge_queue_size=_positive_int(
+                "AGENT_KNOWLEDGE_QUEUE_SIZE", defaults.knowledge_queue_size
+            ),
+            knowledge_extract_timeout_s=_positive_float(
+                "AGENT_KNOWLEDGE_EXTRACT_TIMEOUT", defaults.knowledge_extract_timeout_s
+            ),
+            knowledge_drain_timeout_s=_positive_float(
+                "AGENT_KNOWLEDGE_DRAIN_TIMEOUT", defaults.knowledge_drain_timeout_s
+            ),
         )
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "")
+    value = raw.strip().lower()
+    if not value:
+        return default
+    if value in _TRUE:
+        return True
+    if value in _FALSE:
+        return False
+    raise ValueError(f"{name} must be one of 1/0/true/false/yes/no/on/off, got {raw!r}")
 
 
 def _positive_float(name: str, default: float) -> float:
